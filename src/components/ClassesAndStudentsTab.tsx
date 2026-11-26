@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Clock,
   Edit3,
+  Package,
   Phone,
   Plus,
   Search,
@@ -18,11 +19,13 @@ import {
 import { useApp } from '../context/AppContext';
 import { BillingMode, ClassGroup, Student } from '../types';
 import {
+  formatSessionCount,
   formatVND,
   formatWeekdays,
   getEffectiveStudentFees,
   getTodayISO,
   PRESET_FULL_FEES,
+  PRESET_PACKAGE_SESSIONS,
   PRESET_TIME_SLOTS,
   WEEKDAY_LABELS,
   WEEKDAY_ORDER,
@@ -51,6 +54,11 @@ export const ClassesAndStudentsTab: React.FC<{
   const [clsWeekdays, setClsWeekdays] = useState<number[]>([1, 3, 5]);
   const [clsFullFee, setClsFullFee] = useState('100000');
   const [clsHalfFee, setClsHalfFee] = useState('50000');
+  const [clsDefaultMode, setClsDefaultMode] = useState<'monthly' | 'package'>(
+    'monthly'
+  );
+  const [clsPkgSessions, setClsPkgSessions] = useState('10');
+  const [clsPkgFee, setClsPkgFee] = useState('1000000');
   const [clsTimeSlot, setClsTimeSlot] = useState('17:30 - 19:00');
   const [clsChargeUnexcused, setClsChargeUnexcused] = useState(false);
   const [showAdvancedClass, setShowAdvancedClass] = useState(false);
@@ -65,6 +73,9 @@ export const ClassesAndStudentsTab: React.FC<{
   const [stuBillingMode, setStuBillingMode] = useState<BillingMode>('monthly');
   const [stuCustomFull, setStuCustomFull] = useState('');
   const [stuCustomFixedMonth, setStuCustomFixedMonth] = useState('');
+  const [stuPkgSessions, setStuPkgSessions] = useState('10');
+  const [stuCustomPkgFee, setStuCustomPkgFee] = useState('');
+  const [stuInitialSessions, setStuInitialSessions] = useState('0');
   const [stuNote, setStuNote] = useState('');
 
   // Form Dán Nhanh Danh Sách Cả Lớp
@@ -82,6 +93,9 @@ export const ClassesAndStudentsTab: React.FC<{
     setClsWeekdays([1, 3, 5]);
     setClsFullFee('100000');
     setClsHalfFee('50000');
+    setClsDefaultMode('monthly');
+    setClsPkgSessions('10');
+    setClsPkgFee('1000000');
     setClsTimeSlot('17:30 - 19:00');
     setClsChargeUnexcused(false);
     setShowAdvancedClass(false);
@@ -94,6 +108,13 @@ export const ClassesAndStudentsTab: React.FC<{
     setClsWeekdays(cls.weekdays);
     setClsFullFee(String(cls.fullSessionFee));
     setClsHalfFee(String(cls.halfSessionFee));
+    const isPkg = cls.defaultBillingMode === 'package';
+    setClsDefaultMode(isPkg ? 'package' : 'monthly');
+    const sessions = cls.defaultPackageSessions ?? 10;
+    setClsPkgSessions(String(sessions));
+    setClsPkgFee(
+      String(cls.defaultPackageFee ?? sessions * cls.fullSessionFee)
+    );
     setClsTimeSlot(cls.timeSlot);
     setClsChargeUnexcused(cls.chargeUnexcusedAbsence);
     setShowAdvancedClass(false);
@@ -102,6 +123,8 @@ export const ClassesAndStudentsTab: React.FC<{
 
   const handleSelectFullFeePreset = (fee: number) => {
     setClsFullFee(String(fee));
+    const sessions = Math.max(1, Number(clsPkgSessions) || 10);
+    setClsPkgFee(String(sessions * fee));
     if (!editingClass) {
       setClsHalfFee(String(Math.round(fee / 2 / 1000) * 1000));
     }
@@ -115,6 +138,11 @@ export const ClassesAndStudentsTab: React.FC<{
       clsHalfFee.trim() !== ''
         ? Math.max(0, Number(clsHalfFee) || 0)
         : Math.round(full / 2 / 1000) * 1000;
+    const pkgSessions = Math.max(1, Math.round(Number(clsPkgSessions) || 10));
+    const pkgFee =
+      clsPkgFee.trim() !== ''
+        ? Math.max(0, Math.round(Number(clsPkgFee) || 0))
+        : pkgSessions * full;
 
     upsertClass({
       id: editingClass?.id || `cls-${Date.now()}`,
@@ -124,6 +152,9 @@ export const ClassesAndStudentsTab: React.FC<{
       timeSlot: clsTimeSlot.trim() || '17:30 - 19:00',
       fullSessionFee: full,
       halfSessionFee: half,
+      defaultBillingMode: clsDefaultMode,
+      defaultPackageSessions: pkgSessions,
+      defaultPackageFee: pkgFee,
       chargeUnexcusedAbsence: clsChargeUnexcused,
       color: editingClass?.color || 'indigo',
     });
@@ -137,6 +168,20 @@ export const ClassesAndStudentsTab: React.FC<{
     );
   };
 
+  const applyClassDefaultsToStudentForm = (targetClassId: string) => {
+    const cls = db.classes.find((c) => c.id === targetClassId);
+    if (!cls) return;
+    const mode = cls.defaultBillingMode || 'monthly';
+    setStuBillingMode(mode);
+    const pkgSize = cls.defaultPackageSessions ?? 10;
+    setStuPkgSessions(String(pkgSize));
+    setStuCustomPkgFee(
+      cls.defaultPackageFee !== undefined
+        ? String(cls.defaultPackageFee)
+        : String(pkgSize * cls.fullSessionFee)
+    );
+  };
+
   const openNewStudentModal = (defaultClassId?: string) => {
     const fallbackClassId = defaultClassId || db.classes[0]?.id || '';
     setEditingStudent(null);
@@ -144,14 +189,17 @@ export const ClassesAndStudentsTab: React.FC<{
     setStuFullName('');
     setStuParentName('');
     setStuParentPhone('');
-    setStuBillingMode('monthly');
     setStuCustomFull('');
     setStuCustomFixedMonth('');
+    setStuInitialSessions('0');
     setStuNote('');
+    applyClassDefaultsToStudentForm(fallbackClassId);
     setStudentModalOpen(true);
   };
 
   const openEditStudentModal = (stu: Student) => {
+    const cls = db.classes.find((c) => c.id === stu.classId);
+    const effective = cls ? getEffectiveStudentFees(stu, cls) : null;
     setEditingStudent(stu);
     setStuClassId(stu.classId);
     setStuFullName(stu.fullName);
@@ -162,6 +210,15 @@ export const ClassesAndStudentsTab: React.FC<{
     setStuCustomFixedMonth(
       stu.customFixedMonthlyFee !== undefined ? String(stu.customFixedMonthlyFee) : ''
     );
+    setStuPkgSessions(String(stu.packageSessions ?? effective?.packageSize ?? 10));
+    setStuCustomPkgFee(
+      stu.customPackageFee !== undefined
+        ? String(stu.customPackageFee)
+        : effective
+        ? String(effective.packageFee)
+        : ''
+    );
+    setStuInitialSessions(String(stu.initialPrepaidSessions ?? 0));
     setStuNote(stu.note || '');
     setStudentModalOpen(true);
   };
@@ -175,6 +232,19 @@ export const ClassesAndStudentsTab: React.FC<{
     const customFixed =
       stuCustomFixedMonth.trim() !== '' ? Number(stuCustomFixedMonth) : undefined;
 
+    const pkgSessions =
+      stuBillingMode === 'package'
+        ? Math.max(1, Math.round(Number(stuPkgSessions) || 10))
+        : undefined;
+    const customPackageFee =
+      stuBillingMode === 'package' && stuCustomPkgFee.trim() !== ''
+        ? Math.max(0, Math.round(Number(stuCustomPkgFee) || 0))
+        : undefined;
+    const initialPrepaidSessions =
+      stuBillingMode === 'package'
+        ? Math.round((Number(stuInitialSessions) || 0) * 100) / 100
+        : undefined;
+
     upsertStudent({
       id: editingStudent?.id || `stu-${Date.now()}`,
       classId: stuClassId,
@@ -185,6 +255,9 @@ export const ClassesAndStudentsTab: React.FC<{
       customFullFee: customFull,
       customHalfFee: customHalf,
       customFixedMonthlyFee: customFixed,
+      packageSessions: pkgSessions,
+      customPackageFee,
+      initialPrepaidSessions,
       active: editingStudent?.active ?? true,
       joinedAt: editingStudent?.joinedAt || getTodayISO(),
       note: stuNote.trim() || undefined,
@@ -224,7 +297,7 @@ export const ClassesAndStudentsTab: React.FC<{
             Danh Sách Lớp Học & Học Sinh
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Tạo lớp và nhập tên học sinh một lần đầu. Hỗ trợ dán nhanh cả danh sách lớp từ Zalo/Word/Excel.
+            Hỗ trợ thu theo buổi cuối tháng hoặc <strong>Gói số buổi / Khóa học</strong> (đóng trước N buổi, điểm danh trừ dần).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -293,7 +366,7 @@ export const ClassesAndStudentsTab: React.FC<{
           <BookOpen className="w-12 h-12 text-indigo-500 mx-auto" />
           <h3 className="text-lg font-extrabold text-slate-800">Chưa có lớp học nào</h3>
           <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Bấm nút bên dưới để tạo lớp học đầu tiên (ví dụ: Toán Lớp 6, Tiếng Anh Lớp 4...).
+            Bấm nút bên dưới để tạo lớp học đầu tiên (ví dụ: Toán Lớp 6, Tiếng Anh Giao Tiếp...).
           </p>
           <button
             onClick={openNewClassModal}
@@ -319,6 +392,10 @@ export const ClassesAndStudentsTab: React.FC<{
             );
           });
 
+          const isClassPkg = cls.defaultBillingMode === 'package';
+          const clsPkgCount = cls.defaultPackageSessions ?? 10;
+          const clsPkgAmount = cls.defaultPackageFee ?? clsPkgCount * cls.fullSessionFee;
+
           return (
             <div
               key={cls.id}
@@ -335,6 +412,12 @@ export const ClassesAndStudentsTab: React.FC<{
                       <Users className="w-3.5 h-3.5" />
                       {allInClass.length} học sinh
                     </span>
+                    {isClassPkg && (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 inline-flex items-center gap-1">
+                        <Package className="w-3.5 h-3.5" />
+                        Gói {clsPkgCount} buổi ({formatVND(clsPkgAmount)})
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-600">
@@ -343,7 +426,7 @@ export const ClassesAndStudentsTab: React.FC<{
                       Lịch: {formatWeekdays(cls.weekdays)} ({cls.timeSlot})
                     </span>
                     <span>
-                      Học phí:{' '}
+                      Đơn giá lẻ:{' '}
                       <strong className="text-emerald-700">
                         {formatVND(cls.fullSessionFee)}/buổi
                       </strong>{' '}
@@ -414,10 +497,12 @@ export const ClassesAndStudentsTab: React.FC<{
               ) : (
                 <div className="divide-y divide-slate-100">
                   {studentsInClass.map((stu, index) => {
-                    const { fullFee, fixedMonthlyFee } = getEffectiveStudentFees(stu, cls);
+                    const { fullFee, fixedMonthlyFee, packageSize, packageFee } =
+                      getEffectiveStudentFees(stu, cls);
                     const hasCustomFee =
                       stu.customFullFee !== undefined ||
-                      stu.customFixedMonthlyFee !== undefined;
+                      stu.customFixedMonthlyFee !== undefined ||
+                      stu.customPackageFee !== undefined;
 
                     return (
                       <div
@@ -433,6 +518,12 @@ export const ClassesAndStudentsTab: React.FC<{
                               <span className="font-bold text-slate-900 text-base">
                                 {stu.fullName}
                               </span>
+                              {stu.billingMode === 'package' && (
+                                <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 inline-flex items-center gap-1">
+                                  <Package className="w-3 h-3" />
+                                  Gói {packageSize} buổi: {formatVND(packageFee)}
+                                </span>
+                              )}
                               {stu.billingMode === 'daily' && (
                                 <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
                                   Thu lẻ từng buổi
@@ -452,11 +543,21 @@ export const ClassesAndStudentsTab: React.FC<{
                             </div>
 
                             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-0.5">
-                              {stu.billingMode !== 'fixed_monthly' && (
+                              {stu.billingMode === 'monthly' || stu.billingMode === 'daily' ? (
                                 <span>
                                   Đơn giá: <strong>{formatVND(fullFee)}/buổi</strong>
                                 </span>
-                              )}
+                              ) : null}
+                              {stu.billingMode === 'package' &&
+                                stu.initialPrepaidSessions !== undefined &&
+                                stu.initialPrepaidSessions !== 0 && (
+                                  <span>
+                                    Số buổi đầu kỳ:{' '}
+                                    <strong>
+                                      {formatSessionCount(stu.initialPrepaidSessions)} buổi
+                                    </strong>
+                                  </span>
+                                )}
                               {stu.parentName && stu.parentName !== 'Phụ huynh' && (
                                 <span>PH: {stu.parentName}</span>
                               )}
@@ -510,7 +611,7 @@ export const ClassesAndStudentsTab: React.FC<{
         })}
       </div>
 
-      {/* ================= MODAL TẠO / SỬA LỚP HỌC (SIÊU GỌN 3 BƯỚC) ================= */}
+      {/* ================= MODAL TẠO / SỬA LỚP HỌC ================= */}
       {classModalOpen && (
         <div
           onClick={() => setClassModalOpen(false)}
@@ -542,7 +643,7 @@ export const ClassesAndStudentsTab: React.FC<{
                   required
                   value={clsName}
                   onChange={(e) => setClsName(e.target.value)}
-                  placeholder="Ví dụ: Toán Lớp 6 (Nhóm 1)"
+                  placeholder="Ví dụ: Tiếng Anh Lớp 5 (Nhóm 1)"
                   className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-base font-semibold focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                 />
               </div>
@@ -601,6 +702,8 @@ export const ClassesAndStudentsTab: React.FC<{
                   onChange={(e) => {
                     setClsFullFee(e.target.value);
                     const n = Number(e.target.value) || 0;
+                    const sessions = Math.max(1, Number(clsPkgSessions) || 10);
+                    setClsPkgFee(String(sessions * n));
                     if (!editingClass) {
                       setClsHalfFee(String(Math.round(n / 2 / 1000) * 1000));
                     }
@@ -612,7 +715,112 @@ export const ClassesAndStudentsTab: React.FC<{
                 </div>
               </div>
 
-              {/* Mục nâng cao thu gọn để không rối mắt */}
+              {/* Bước 4: Chọn hình thức thu mặc định của lớp */}
+              <div className="space-y-2.5">
+                <label className="block text-sm font-bold text-slate-800">
+                  4. Cách thu học phí mặc định của lớp này
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setClsDefaultMode('monthly')}
+                    className={`p-3 rounded-xl border-2 text-left transition ${
+                      clsDefaultMode === 'monthly'
+                        ? 'border-indigo-600 bg-indigo-50/70 text-indigo-900'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs sm:text-sm font-extrabold">
+                      📅 Theo buổi (Cuối tháng thu)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Học bao nhiêu buổi cuối tháng nhân tiền
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setClsDefaultMode('package')}
+                    className={`p-3 rounded-xl border-2 text-left transition ${
+                      clsDefaultMode === 'package'
+                        ? 'border-indigo-600 bg-indigo-50/70 text-indigo-900'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs sm:text-sm font-extrabold">
+                      📦 Theo gói buổi / Khóa học
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Đóng trước N buổi, điểm danh trừ dần
+                    </div>
+                  </button>
+                </div>
+
+                {clsDefaultMode === 'package' && (
+                  <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Số buổi mỗi gói / khóa học *
+                      </label>
+                      <div className="flex flex-wrap gap-1.5 mb-2">
+                        {PRESET_PACKAGE_SESSIONS.map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => {
+                              setClsPkgSessions(String(cnt));
+                              setClsPkgFee(
+                                String(cnt * (Number(clsFullFee) || 0))
+                              );
+                            }}
+                            className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                              Number(clsPkgSessions) === cnt
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {cnt} buổi
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        value={clsPkgSessions}
+                        onChange={(e) => {
+                          setClsPkgSessions(e.target.value);
+                          const cnt = Math.max(1, Number(e.target.value) || 1);
+                          setClsPkgFee(String(cnt * (Number(clsFullFee) || 0)));
+                        }}
+                        className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-extrabold text-indigo-800"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Học phí trọn gói 1 khóa ({clsPkgSessions || 10} buổi) — VNĐ *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        required
+                        value={clsPkgFee}
+                        onChange={(e) => setClsPkgFee(e.target.value)}
+                        className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-base font-extrabold text-emerald-700"
+                      />
+                      <div className="text-xs font-semibold text-indigo-800 mt-1">
+                        Mức thu 1 khóa: {formatVND(Number(clsPkgFee) || 0)} /{' '}
+                        {clsPkgSessions || 10} buổi
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Mục nâng cao thu gọn */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <button
                   type="button"
@@ -673,7 +881,7 @@ export const ClassesAndStudentsTab: React.FC<{
 
                     <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
                       <span className="text-xs font-semibold text-slate-700">
-                        Nghỉ không xin phép vẫn tính tiền 1 buổi?
+                        Nghỉ không xin phép vẫn tính tiền / trừ 1 buổi?
                       </span>
                       <input
                         type="checkbox"
@@ -735,7 +943,13 @@ export const ClassesAndStudentsTab: React.FC<{
                 </label>
                 <select
                   value={stuClassId}
-                  onChange={(e) => setStuClassId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setStuClassId(nextId);
+                    if (!editingStudent) {
+                      applyClassDefaultsToStudentForm(nextId);
+                    }
+                  }}
                   className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-bold text-slate-800"
                 >
                   {db.classes.map((c) => (
@@ -794,16 +1008,118 @@ export const ClassesAndStudentsTab: React.FC<{
                 </label>
                 <select
                   value={stuBillingMode}
-                  onChange={(e) => setStuBillingMode(e.target.value as BillingMode)}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as BillingMode;
+                    setStuBillingMode(nextMode);
+                    if (nextMode === 'package' && !stuCustomPkgFee) {
+                      const cls = db.classes.find((c) => c.id === stuClassId);
+                      const unit =
+                        stuCustomFull.trim() !== ''
+                          ? Number(stuCustomFull)
+                          : cls?.fullSessionFee || 100000;
+                      const sz = Math.max(1, Number(stuPkgSessions) || 10);
+                      setStuCustomPkgFee(
+                        String(cls?.defaultPackageFee ?? sz * unit)
+                      );
+                    }
+                  }}
                   className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
                 >
-                  <option value="monthly">Tính theo số buổi thực học (Cuối tháng thu)</option>
-                  <option value="fixed_monthly">Thu trọn gói cố định theo tháng</option>
+                  <option value="package">
+                    📦 Thu theo gói số buổi / khóa học (Đóng trước N buổi, trừ dần)
+                  </option>
+                  <option value="monthly">
+                    📅 Tính theo số buổi thực học (Cuối tháng thu)
+                  </option>
+                  <option value="fixed_monthly">
+                    Thu trọn gói cố định theo tháng
+                  </option>
                   <option value="daily">Thu tiền lẻ từng buổi học</option>
                 </select>
               </div>
 
-              {stuBillingMode === 'fixed_monthly' ? (
+              {stuBillingMode === 'package' ? (
+                <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Số buổi trong 1 gói / khóa *
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {PRESET_PACKAGE_SESSIONS.map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => {
+                            setStuPkgSessions(String(cnt));
+                            const cls = db.classes.find((c) => c.id === stuClassId);
+                            const unit =
+                              stuCustomFull.trim() !== ''
+                                ? Number(stuCustomFull)
+                                : cls?.fullSessionFee || 100000;
+                            setStuCustomPkgFee(String(cnt * unit));
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
+                            Number(stuPkgSessions) === cnt
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {cnt} buổi
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={stuPkgSessions}
+                      onChange={(e) => {
+                        setStuPkgSessions(e.target.value);
+                        const cnt = Math.max(1, Number(e.target.value) || 1);
+                        const cls = db.classes.find((c) => c.id === stuClassId);
+                        const unit =
+                          stuCustomFull.trim() !== ''
+                            ? Number(stuCustomFull)
+                            : cls?.fullSessionFee || 100000;
+                        setStuCustomPkgFee(String(cnt * unit));
+                      }}
+                      className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-extrabold text-indigo-800"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Học phí 1 gói ({stuPkgSessions || 10} buổi) — VNĐ
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={stuCustomPkgFee}
+                      onChange={(e) => setStuCustomPkgFee(e.target.value)}
+                      placeholder="VD: 1000000"
+                      className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-extrabold text-emerald-700"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Số buổi đã đóng sẵn còn lại từ trước (mặc định 0)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={stuInitialSessions}
+                      onChange={(e) => setStuInitialSessions(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-800"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      💡 Để <strong>0</strong> nếu em mới bắt đầu và cần đóng gói đầu tiên. Nếu đang học dở khóa cũ còn 4 buổi thì nhập <strong>4</strong>.
+                    </p>
+                  </div>
+                </div>
+              ) : stuBillingMode === 'fixed_monthly' ? (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Mức học phí trọn gói 1 tháng (VNĐ)
@@ -821,7 +1137,7 @@ export const ClassesAndStudentsTab: React.FC<{
               ) : (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Đơn giá ưu đãi riêng 1 buổi (Bỏ trống nếu lấy đúng giá chung của lớp)
+                    Đơn giá ưu đãi riêng 1 buổi (Bỏ trống nếu lấy giá chung của lớp)
                   </label>
                   <input
                     type="number"
@@ -902,7 +1218,10 @@ export const ClassesAndStudentsTab: React.FC<{
                 >
                   {db.classes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {c.name}{' '}
+                      {c.defaultBillingMode === 'package'
+                        ? `(Gói ${c.defaultPackageSessions ?? 10} buổi)`
+                        : ''}
                     </option>
                   ))}
                 </select>
@@ -921,7 +1240,7 @@ export const ClassesAndStudentsTab: React.FC<{
                   className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm leading-relaxed focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                 />
                 <p className="text-xs text-slate-500 mt-1">
-                  💡 Có thể copy thẳng cột Họ Tên từ Excel / Word / Zalo dán vào đây. Nếu dòng nào có kèm số điện thoại, hệ thống sẽ tự tách lưu SĐT phụ huynh giúp bạn!
+                  💡 Tự động áp dụng chế độ thu phí mặc định của lớp đã chọn (Theo buổi hoặc Theo gói số buổi) và tách lưu SĐT phụ huynh!
                 </p>
               </div>
 

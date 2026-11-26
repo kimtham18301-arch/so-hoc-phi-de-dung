@@ -1,26 +1,38 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { User } from '@supabase/supabase-js';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from 'react';
 import {
   AppDatabase,
   AttendanceRecord,
   AttendanceStatus,
   ClassGroup,
   ExpenseRecord,
+  LocalTeacherAccount,
   PaymentMethod,
   PaymentRecord,
   Student,
   StudentMonthlyBillingSummary,
   TeacherProfile,
 } from '../types';
-import { createSampleDatabase } from '../data/seed';
+import { createBlankDatabase, createSampleDatabase } from '../data/seed';
 import {
-  getSupabaseClient,
-  getSupabaseConfig,
-  loadLocalDatabase,
-  pullCloudDatabase,
-  pushCloudDatabase,
-  saveLocalDatabase,
-} from '../services/supabaseSync';
+  changeAccountPassword,
+  exportAccountBackupJson,
+  getActiveAccount,
+  loadAccountWorkspace,
+  loginLocalAccount,
+  parseBackupFileContent,
+  registerLocalAccount,
+  resetForgottenPassword,
+  restoreAccountFromBackupOnLogin,
+  saveAccountWorkspace,
+  setActiveAccountSession,
+  syncAccountProfileMeta,
+} from '../services/localAuth';
 import {
   calculateSessionFee,
   formatMonthLabel,
@@ -28,17 +40,27 @@ import {
   getTodayISO,
 } from '../utils/format';
 
-export type SyncState = 'local_only' | 'syncing' | 'synced' | 'error';
-
 interface AppContextValue {
+  currentAccount: LocalTeacherAccount | null;
   db: AppDatabase;
-  cloudUser: User | null;
-  syncState: SyncState;
-  syncError: string | null;
-  hasSupabaseConfigured: boolean;
-  refreshAuthAndCloud: () => Promise<void>;
-  forcePushToCloud: () => Promise<void>;
-  signOutCloud: () => Promise<void>;
+
+  // Xác thực tài khoản nội bộ trên web (không cần app thứ 3)
+  loginAccount: (username: string, password: string) => void;
+  registerAccount: (params: {
+    displayName: string;
+    username: string;
+    password: string;
+    phone?: string;
+    centerName?: string;
+  }) => void;
+  resetPasswordAccount: (params: {
+    username: string;
+    verifyText: string;
+    newPassword: string;
+  }) => void;
+  changePassword: (currentPassword: string, newPassword: string) => void;
+  logoutAccount: () => void;
+  restoreFromLoginBackup: (rawText: string, newPassword: string) => void;
 
   // Hoàn tác dễ dàng khi bấm nhầm
   canUndo: boolean;
@@ -93,59 +115,119 @@ interface AppContextValue {
     note?: string;
   }) => void;
 
-  // Thu học phí
+  // Thu học phí & Gia hạn Gói số buổi
   addPayment: (payment: Omit<PaymentRecord, 'id'>) => void;
   quickSettleStudentMonth: (
     summary: StudentMonthlyBillingSummary,
     method?: PaymentMethod
   ) => void;
+  purchaseCoursePackage: (params: {
+    studentId: string;
+    classId: string;
+    month: string;
+    sessions: number;
+    amount: number;
+    packageBaseAmount?: number;
+    method?: PaymentMethod;
+    note?: string;
+  }) => void;
   deletePayment: (paymentId: string) => void;
 
   // Chi phí
   addExpense: (expense: Omit<ExpenseRecord, 'id'>) => void;
   deleteExpense: (expenseId: string) => void;
 
-  // Sao lưu / Khôi phục
+  // Sao lưu / Khôi phục / Dữ liệu mẫu
+  exportBackupJsonString: () => string;
+  importBackupFileText: (rawText: string) => void;
   resetToSampleData: () => void;
   resetToBlankData: () => void;
-  importDatabaseJson: (newDb: AppDatabase) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [db, setDb] = useState<AppDatabase>(() => loadLocalDatabase());
-  const [cloudUser, setCloudUser] = useState<User | null>(null);
-  const [syncState, setSyncState] = useState<SyncState>('local_only');
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [hasSupabaseConfigured, setHasSupabaseConfigured] = useState<boolean>(
-    () => Boolean(getSupabaseConfig())
+  const [currentAccount, setCurrentAccount] = useState<LocalTeacherAccount | null>(
+    () => getActiveAccount()
   );
 
-  const syncTimerRef = useRef<number | null>(null);
+  const [db, setDb] = useState<AppDatabase>(() => {
+    const active = getActiveAccount();
+    return active ? loadAccountWorkspace(active) : createBlankDatabase();
+  });
+
   const undoStackRef = useRef<AppDatabase[]>([]);
   const [undoCount, setUndoCount] = useState<number>(0);
 
-  const syncToCloudIfNeeded = useCallback(
-    (nextDb: AppDatabase) => {
-      if (cloudUser && getSupabaseClient()) {
-        setSyncState('syncing');
-        setSyncError(null);
-        if (syncTimerRef.current) {
-          window.clearTimeout(syncTimerRef.current);
-        }
-        syncTimerRef.current = window.setTimeout(async () => {
-          try {
-            await pushCloudDatabase(cloudUser, nextDb);
-            setSyncState('synced');
-          } catch (err) {
-            setSyncState('error');
-            setSyncError(err instanceof Error ? err.message : 'Lỗi đồng bộ đám mây');
-          }
-        }, 800);
-      }
+  const clearUndo = () => {
+    undoStackRef.current = [];
+    setUndoCount(0);
+  };
+
+  const loginAccount = useCallback((username: string, password: string) => {
+    const acc = loginLocalAccount(username, password);
+    const workspace = loadAccountWorkspace(acc);
+    clearUndo();
+    setCurrentAccount(acc);
+    setDb(workspace);
+  }, []);
+
+  const registerAccount = useCallback(
+    (params: {
+      displayName: string;
+      username: string;
+      password: string;
+      phone?: string;
+      centerName?: string;
+    }) => {
+      const { account, initialDb } = registerLocalAccount(params);
+      clearUndo();
+      setCurrentAccount(account);
+      setDb(initialDb);
     },
-    [cloudUser]
+    []
+  );
+
+  const resetPasswordAccount = useCallback(
+    (params: { username: string; verifyText: string; newPassword: string }) => {
+      const acc = resetForgottenPassword(params);
+      const workspace = loadAccountWorkspace(acc);
+      clearUndo();
+      setCurrentAccount(acc);
+      setDb(workspace);
+    },
+    []
+  );
+
+  const changePassword = useCallback(
+    (currentPassword: string, newPassword: string) => {
+      if (!currentAccount) return;
+      changeAccountPassword({
+        accountId: currentAccount.id,
+        currentPassword,
+        newPassword,
+      });
+    },
+    [currentAccount]
+  );
+
+  const logoutAccount = useCallback(() => {
+    setActiveAccountSession(null);
+    clearUndo();
+    setCurrentAccount(null);
+  }, []);
+
+  const restoreFromLoginBackup = useCallback(
+    (rawText: string, newPassword: string) => {
+      const { account, db: restoredDb } = restoreAccountFromBackupOnLogin({
+        rawText,
+        passwordForNewAccount: newPassword,
+      });
+      clearUndo();
+      setCurrentAccount(account);
+      setDb(restoredDb);
+    },
+    []
   );
 
   const commitDb = useCallback(
@@ -160,12 +242,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...computed,
           updatedAt: new Date().toISOString(),
         };
-        saveLocalDatabase(next);
-        syncToCloudIfNeeded(next);
+        if (currentAccount) {
+          saveAccountWorkspace(currentAccount.id, next);
+        }
         return next;
       });
     },
-    [syncToCloudIfNeeded]
+    [currentAccount]
   );
 
   const undoLastAction = useCallback(() => {
@@ -179,77 +262,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: new Date().toISOString(),
     };
     setDb(restored);
-    saveLocalDatabase(restored);
-    syncToCloudIfNeeded(restored);
-  }, [syncToCloudIfNeeded]);
-
-  const refreshAuthAndCloud = useCallback(async () => {
-    const cfg = getSupabaseConfig();
-    setHasSupabaseConfigured(Boolean(cfg));
-    const client = getSupabaseClient();
-    if (!client) {
-      setCloudUser(null);
-      setSyncState('local_only');
-      return;
+    if (currentAccount) {
+      saveAccountWorkspace(currentAccount.id, restored);
     }
-
-    try {
-      const { data } = await client.auth.getUser();
-      const user = data.user ?? null;
-      setCloudUser(user);
-      if (user) {
-        setSyncState('syncing');
-        setSyncError(null);
-        const cloudDb = await pullCloudDatabase(user);
-        if (cloudDb) {
-          setDb(cloudDb);
-          saveLocalDatabase(cloudDb);
-        } else {
-          const currentLocal = loadLocalDatabase();
-          await pushCloudDatabase(user, currentLocal);
-        }
-        setSyncState('synced');
-      } else {
-        setSyncState('local_only');
-      }
-    } catch (err) {
-      setSyncState('error');
-      setSyncError(err instanceof Error ? err.message : 'Không kết nối được đám mây');
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshAuthAndCloud();
-  }, [refreshAuthAndCloud]);
-
-  const forcePushToCloud = useCallback(async () => {
-    if (!cloudUser) return;
-    setSyncState('syncing');
-    setSyncError(null);
-    try {
-      await pushCloudDatabase(cloudUser, db);
-      setSyncState('synced');
-    } catch (err) {
-      setSyncState('error');
-      setSyncError(err instanceof Error ? err.message : 'Lỗi đồng bộ đám mây');
-    }
-  }, [cloudUser, db]);
-
-  const signOutCloud = useCallback(async () => {
-    const client = getSupabaseClient();
-    if (client) {
-      await client.auth.signOut();
-    }
-    setCloudUser(null);
-    setSyncState('local_only');
-    setSyncError(null);
-  }, []);
+  }, [currentAccount]);
 
   const updateProfile = useCallback(
     (profile: TeacherProfile) => {
       commitDb((prev) => ({ ...prev, profile }));
+      if (currentAccount) {
+        const updatedAcc = syncAccountProfileMeta(currentAccount.id, profile);
+        if (updatedAcc) {
+          setCurrentAccount(updatedAcc);
+        }
+      }
     },
-    [commitDb]
+    [commitDb, currentAccount]
   );
 
   const upsertClass = useCallback(
@@ -260,7 +288,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? prev.classes.map((c) => (c.id === cls.id ? cls : c))
           : [...prev.classes, cls];
 
-        // Cập nhật lại học phí các buổi đã chấm nếu giáo viên đổi đơn giá lớp (trừ học sinh giá riêng)
         const stuMap = new Map(prev.students.map((s) => [s.id, s]));
         const attendance = prev.attendance.map((a) => {
           if (a.classId !== cls.id) return a;
@@ -303,7 +330,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const attendance = cls
           ? prev.attendance.map((a) =>
               a.studentId === stu.id
-                ? { ...a, classId: stu.classId, sessionFee: calculateSessionFee(a.status, stu, cls) }
+                ? {
+                    ...a,
+                    classId: stu.classId,
+                    sessionFee: calculateSessionFee(a.status, stu, cls),
+                  }
                 : a
             )
           : prev.attendance;
@@ -323,39 +354,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (lines.length === 0) return 0;
 
       const today = getTodayISO();
-      const created: Student[] = [];
+      let addedCount = 0;
 
-      lines.forEach((line, idx) => {
-        // Hỗ trợ gõ: "1. Nguyễn Minh Khang - 0908123456" hoặc chỉ "Nguyễn Minh Khang"
-        const cleaned = line.replace(/^\d+[.)\-\s]+/, '').trim();
-        if (!cleaned) return;
-        const phoneMatch = cleaned.match(/(0\d{8,10})/);
-        const phone = phoneMatch ? phoneMatch[1] : '';
-        const fullName = cleaned
-          .replace(/(0\d{8,10})/, '')
-          .replace(/[-–|,;]+$/, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!fullName) return;
+      commitDb((prev) => {
+        const cls = prev.classes.find((c) => c.id === classId);
+        const defaultMode = cls?.defaultBillingMode || 'monthly';
+        const created: Student[] = [];
 
-        created.push({
-          id: `stu-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-          classId,
-          fullName,
-          parentName: 'Phụ huynh',
-          parentPhone: phone,
-          billingMode: 'monthly',
-          active: true,
-          joinedAt: today,
+        lines.forEach((line, idx) => {
+          const cleaned = line.replace(/^\d+[.)\-\s]+/, '').trim();
+          if (!cleaned) return;
+          const phoneMatch = cleaned.match(/(0\d{8,10})/);
+          const phone = phoneMatch ? phoneMatch[1] : '';
+          const fullName = cleaned
+            .replace(/(0\d{8,10})/, '')
+            .replace(/[-–|,;]+$/, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!fullName) return;
+
+          created.push({
+            id: `stu-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+            classId,
+            fullName,
+            parentName: 'Phụ huynh',
+            parentPhone: phone,
+            billingMode: defaultMode,
+            packageSessions:
+              defaultMode === 'package'
+                ? cls?.defaultPackageSessions ?? 10
+                : undefined,
+            customPackageFee:
+              defaultMode === 'package' ? cls?.defaultPackageFee : undefined,
+            active: true,
+            joinedAt: today,
+          });
         });
+
+        addedCount = created.length;
+        if (created.length === 0) return prev;
+        return {
+          ...prev,
+          students: [...prev.students, ...created],
+        };
       });
 
-      if (created.length === 0) return 0;
-      commitDb((prev) => ({
-        ...prev,
-        students: [...prev.students, ...created],
-      }));
-      return created.length;
+      return addedCount;
     },
     [commitDb]
   );
@@ -461,7 +505,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const attId = `${studentId}_${date}`;
         const existing = prev.attendance.find((a) => a.id === attId);
 
-        // Chu trình 1 chạm siêu dễ nhớ: Trống -> Đi học (✓) -> Nửa buổi (½) -> Nghỉ (P - 0đ) -> [Nghỉ K.Phép nếu lớp có bật] -> Trống
         let nextStatus: AttendanceStatus | 'clear';
         if (!existing) {
           nextStatus = 'full';
@@ -784,9 +827,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [commitDb]
   );
 
+  const purchaseCoursePackage = useCallback(
+    ({
+      studentId,
+      classId,
+      month,
+      sessions,
+      amount,
+      packageBaseAmount,
+      method = 'transfer',
+      note,
+    }: {
+      studentId: string;
+      classId: string;
+      month: string;
+      sessions: number;
+      amount: number;
+      packageBaseAmount?: number;
+      method?: PaymentMethod;
+      note?: string;
+    }) => {
+      if (sessions <= 0 || amount < 0) return;
+      const today = getTodayISO();
+      const payDate = today.startsWith(month) ? today : `${month}-01`;
+      commitDb((prev) => ({
+        ...prev,
+        payments: [
+          ...prev.payments,
+          {
+            id: `pay-pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            studentId,
+            classId,
+            month,
+            date: payDate,
+            amount: Math.round(amount),
+            type: 'package_purchase',
+            method,
+            packageSessions: sessions,
+            packageBaseAmount: Math.round(packageBaseAmount ?? amount),
+            note: note?.trim() || `Đóng gói khóa học ${sessions} buổi`,
+          },
+        ],
+      }));
+    },
+    [commitDb]
+  );
+
   const quickSettleStudentMonth = useCallback(
     (summary: StudentMonthlyBillingSummary, method: PaymentMethod = 'transfer') => {
       if (summary.remainingDue <= 0) return;
+      const today = getTodayISO();
+      const payDate = today.startsWith(summary.month) ? today : `${summary.month}-28`;
+
+      // Nếu là học sinh hệ Gói số buổi đang hết gói -> Tự động nạp gói mới + tất toán luôn
+      if (summary.isPackageMode && summary.packagesToRenew > 0) {
+        const addedSessions = summary.packagesToRenew * summary.packageSize;
+        commitDb((prev) => ({
+          ...prev,
+          payments: [
+            ...prev.payments,
+            {
+              id: `pay-pkg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              studentId: summary.student.id,
+              classId: summary.classGroup.id,
+              month: summary.month,
+              date: payDate,
+              amount: summary.remainingDue,
+              type: 'package_purchase',
+              method,
+              packageSessions: addedSessions,
+              packageBaseAmount: summary.packageTuitionDue,
+              note: `Đóng gói khóa mới (+${addedSessions} buổi)`,
+            },
+          ],
+        }));
+        return;
+      }
+
       commitDb((prev) => ({
         ...prev,
         payments: [
@@ -796,7 +913,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             studentId: summary.student.id,
             classId: summary.classGroup.id,
             month: summary.month,
-            date: getTodayISO(),
+            date: payDate,
             amount: summary.remainingDue,
             type: 'monthly_settlement',
             method,
@@ -853,41 +970,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [commitDb]
   );
 
+  const exportBackupJsonString = useCallback((): string => {
+    if (currentAccount) {
+      return exportAccountBackupJson(currentAccount, db);
+    }
+    return JSON.stringify(db, null, 2);
+  }, [currentAccount, db]);
+
+  const importBackupFileText = useCallback(
+    (rawText: string) => {
+      const { database } = parseBackupFileContent(rawText);
+      commitDb(() => database);
+      if (currentAccount) {
+        const updatedAcc = syncAccountProfileMeta(
+          currentAccount.id,
+          database.profile
+        );
+        if (updatedAcc) setCurrentAccount(updatedAcc);
+      }
+    },
+    [commitDb, currentAccount]
+  );
+
   const resetToSampleData = useCallback(() => {
-    commitDb(() => createSampleDatabase());
+    commitDb((prev) => createSampleDatabase(prev.profile));
   }, [commitDb]);
 
   const resetToBlankData = useCallback(() => {
-    commitDb((prev) => ({
-      profile: prev.profile,
-      classes: [],
-      students: [],
-      attendance: [],
-      adjustments: [],
-      payments: [],
-      expenses: [],
-      updatedAt: new Date().toISOString(),
-    }));
+    commitDb((prev) => createBlankDatabase(prev.profile));
   }, [commitDb]);
-
-  const importDatabaseJson = useCallback(
-    (newDb: AppDatabase) => {
-      commitDb(() => newDb);
-    },
-    [commitDb]
-  );
 
   return (
     <AppContext.Provider
       value={{
+        currentAccount,
         db,
-        cloudUser,
-        syncState,
-        syncError,
-        hasSupabaseConfigured,
-        refreshAuthAndCloud,
-        forcePushToCloud,
-        signOutCloud,
+        loginAccount,
+        registerAccount,
+        resetPasswordAccount,
+        changePassword,
+        logoutAccount,
+        restoreFromLoginBackup,
         canUndo: undoCount > 0,
         undoCount,
         undoLastAction,
@@ -907,12 +1030,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         upsertMonthlyAdjustment,
         addPayment,
         quickSettleStudentMonth,
+        purchaseCoursePackage,
         deletePayment,
         addExpense,
         deleteExpense,
+        exportBackupJsonString,
+        importBackupFileText,
         resetToSampleData,
         resetToBlankData,
-        importDatabaseJson,
       }}
     >
       {children}

@@ -2,14 +2,16 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarCheck,
-  Cloud,
   GraduationCap,
+  LogOut,
   PiggyBank,
   QrCode,
   Receipt,
   Settings,
+  UserCheck,
 } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
+import { AuthScreen } from './components/AuthScreen';
 import { AttendanceTab } from './components/AttendanceTab';
 import { BillingAndVietQRTab } from './components/BillingAndVietQRTab';
 import { CashflowAndExpensesTab } from './components/CashflowAndExpensesTab';
@@ -20,17 +22,37 @@ import { computeMonthlyStudentSummaries, getCurrentMonthISO } from './utils/form
 type NavTab = 'attendance' | 'billing' | 'classes' | 'cashflow' | 'settings';
 
 const MainShell: React.FC = () => {
-  const { db, cloudUser, syncState } = useApp();
+  const {
+    currentAccount,
+    db,
+    loginAccount,
+    registerAccount,
+    resetPasswordAccount,
+    restoreFromLoginBackup,
+    logoutAccount,
+  } = useApp();
+
   const [activeTab, setActiveTab] = useState<NavTab>('attendance');
   const [attendanceClassId, setAttendanceClassId] = useState<string | undefined>(
     undefined
   );
 
-  // Đếm số học sinh chưa đóng tiền tháng hiện tại để báo nhẹ trên nút "Thu tiền QR"
-  const unpaidCountThisMonth = useMemo(() => {
+  // Đếm số học sinh cần thu phí hoặc sắp hết gói buổi để nhắc nhẹ trên tab Thu tiền
+  const actionNeededCount = useMemo(() => {
     const list = computeMonthlyStudentSummaries(db, getCurrentMonthISO());
-    return list.filter((s) => s.remainingDue > 0).length;
+    return list.filter((s) => s.remainingDue > 0 || s.packageLowWarning).length;
   }, [db]);
+
+  if (!currentAccount) {
+    return (
+      <AuthScreen
+        onLogin={loginAccount}
+        onRegister={registerAccount}
+        onResetPassword={resetPasswordAccount}
+        onRestoreBackup={restoreFromLoginBackup}
+      />
+    );
+  }
 
   const navItems: {
     id: NavTab;
@@ -49,7 +71,7 @@ const MainShell: React.FC = () => {
       id: 'billing',
       label: '2. Thu tiền & Mã QR Zalo',
       shortLabel: 'Thu phí QR',
-      badge: unpaidCountThisMonth > 0 ? unpaidCountThisMonth : undefined,
+      badge: actionNeededCount > 0 ? actionNeededCount : undefined,
       icon: Receipt,
     },
     {
@@ -66,7 +88,7 @@ const MainShell: React.FC = () => {
     },
     {
       id: 'settings',
-      label: 'Cài đặt Ngân hàng',
+      label: 'Tài khoản & VietQR',
       shortLabel: 'Cài đặt',
       icon: Settings,
     },
@@ -85,11 +107,11 @@ const MainShell: React.FC = () => {
               <GraduationCap className="w-6 h-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug truncate max-w-[230px] sm:max-w-[320px]">
-                Sổ Học Phí Dễ Dùng
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug truncate max-w-[200px] sm:max-w-[300px]">
+                {db.profile.centerName || 'Sổ Học Phí Dễ Dùng'}
               </h1>
               <p className="text-xs text-slate-500 hidden sm:block truncate max-w-[300px]">
-                {db.profile.teacherName} • Điểm danh 1 chạm & Gửi QR Zalo
+                {db.profile.teacherName} • Điểm danh & Gửi QR Zalo
               </p>
             </div>
           </div>
@@ -121,34 +143,43 @@ const MainShell: React.FC = () => {
             })}
           </nav>
 
-          {/* Nút trạng thái STK / Lưu tự động */}
-          <button
-            onClick={() => setActiveTab('settings')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition shrink-0 ${
-              cloudUser
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
-            }`}
-            title="Cài đặt số tài khoản ngân hàng VietQR"
-          >
-            {cloudUser ? (
-              <>
-                <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="hidden sm:inline">
-                  {syncState === 'syncing' ? 'Đang đồng bộ...' : 'Đã lưu đám mây'}
-                </span>
-              </>
-            ) : (
-              <>
-                <QrCode className="w-3.5 h-3.5 text-indigo-600" />
-                <span className="hidden sm:inline">
-                  {db.profile.bankAccountNo
-                    ? `${db.profile.bankCode}: ${db.profile.bankAccountNo}`
-                    : 'Cài STK VietQR'}
-                </span>
-              </>
-            )}
-          </button>
+          {/* Nút trạng thái STK + Tài khoản đang đăng nhập */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setActiveTab('settings')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 transition"
+              title="Cài đặt số tài khoản ngân hàng VietQR & Tài khoản"
+            >
+              {db.profile.bankAccountNo ? (
+                <>
+                  <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="hidden md:inline">
+                    {db.profile.bankCode}: {db.profile.bankAccountNo}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <UserCheck className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="max-w-[110px] truncate">
+                    {db.profile.teacherName}
+                  </span>
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                if (window.confirm('Đăng xuất khỏi tài khoản hiện tại?')) {
+                  logoutAccount();
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold border border-slate-200 text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition"
+              title="Đăng xuất / Đổi tài khoản"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Thoát</span>
+            </button>
+          </div>
         </div>
       </header>
 

@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   MessageCircle,
+  PackagePlus,
   Printer,
   QrCode,
   X,
@@ -14,6 +15,7 @@ import { StudentMonthlyBillingSummary, TeacherProfile } from '../types';
 import {
   buildTransferDescription,
   formatMonthLabel,
+  formatSessionCount,
   formatShortDate,
   formatVND,
   getTodayISO,
@@ -34,12 +36,40 @@ export const InvoiceModal: React.FC<{
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const invoiceRef = useRef<HTMLDivElement | null>(null);
 
+  // Nếu học sinh theo gói buổi đang sắp hết gói (<= 2 buổi) mà chưa âm buổi, tự bật chế độ báo đóng trước gói tiếp theo
+  const [includeEarlyPackageRenewal, setIncludeEarlyPackageRenewal] =
+    useState<boolean>(() => invoice.isPackageMode && invoice.packageLowWarning);
+
+  const earlyRenewalAmount =
+    invoice.isPackageMode &&
+    invoice.packagesToRenew === 0 &&
+    includeEarlyPackageRenewal
+      ? invoice.packageFee
+      : 0;
+
+  const effectivePayableAmount =
+    invoice.remainingDue + earlyRenewalAmount;
+
   const qrAmount =
-    invoice.remainingDue > 0 ? invoice.remainingDue : invoice.totalBilled;
+    effectivePayableAmount > 0 ? effectivePayableAmount : invoice.totalBilled;
+
+  const qrPackageSessions = invoice.isPackageMode
+    ? invoice.packagesToRenew > 0
+      ? invoice.packagesToRenew * invoice.packageSize
+      : includeEarlyPackageRenewal
+      ? invoice.packageSize
+      : undefined
+    : undefined;
 
   useEffect(() => {
     let cancelled = false;
-    generateVietQRDataUrl(profile, qrAmount, invoice.student.fullName, invoice.month)
+    generateVietQRDataUrl(
+      profile,
+      qrAmount,
+      invoice.student.fullName,
+      invoice.month,
+      qrPackageSessions
+    )
       .then((url) => {
         if (!cancelled) setQrDataUrl(url);
       })
@@ -49,11 +79,24 @@ export const InvoiceModal: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [profile, qrAmount, invoice.student.fullName, invoice.month]);
+  }, [
+    profile,
+    qrAmount,
+    invoice.student.fullName,
+    invoice.month,
+    qrPackageSessions,
+  ]);
 
   const bankDisplayName =
     VIETNAMESE_BANKS.find((b) => b.code === profile.bankCode)?.name ||
     profile.bankCode;
+
+  const transferDesc = buildTransferDescription(
+    profile,
+    invoice.student.fullName,
+    invoice.month,
+    qrPackageSessions
+  );
 
   const handleDownloadPng = async () => {
     if (!invoiceRef.current) return;
@@ -74,7 +117,7 @@ export const InvoiceModal: React.FC<{
       setExportStatus('✅ Đã tải ảnh về máy! Bạn có thể gửi ảnh này qua Zalo.');
       setTimeout(() => setExportStatus(null), 4000);
     } catch {
-      setExportStatus('Không tải được tự động, hãy bấm nút "In / Lưu PDF" bên cạnh.');
+      setExportStatus('Không tải được tự động, hãy bấm nút "In Giấy" bên cạnh.');
       setTimeout(() => setExportStatus(null), 4000);
     }
   };
@@ -104,35 +147,50 @@ export const InvoiceModal: React.FC<{
 
   const handleCopyZaloMessage = async () => {
     const lines = [
-      `📌 THÔNG BÁO HỌC PHÍ ${formatMonthLabel(invoice.month).toUpperCase()}`,
+      invoice.isPackageMode
+        ? `📌 THÔNG BÁO CHUYÊN CẦN & HỌC PHÍ KHÓA HỌC`
+        : `📌 THÔNG BÁO HỌC PHÍ ${formatMonthLabel(invoice.month).toUpperCase()}`,
       `Kính gửi ${invoice.student.parentName || 'Quý phụ huynh'} (em ${invoice.student.fullName}),`,
       `- Lớp: ${invoice.classGroup.name}`,
-      `- Điểm danh tháng này: ${invoice.fullCount} buổi đủ${
-        invoice.halfCount > 0 ? `, ${invoice.halfCount} nửa buổi` : ''
-      }${
-        invoice.excusedCount + invoice.unexcusedCount > 0
-          ? `, nghỉ ${invoice.excusedCount + invoice.unexcusedCount} buổi`
-          : ''
-      }`,
-      `- Học phí tháng: ${formatVND(invoice.sessionTuition)}`,
+      invoice.isPackageMode
+        ? `- Tổng buổi đã đăng ký: ${formatSessionCount(invoice.packagePurchasedSessions)} buổi | Đã học: ${formatSessionCount(invoice.packageUsedSessionsTotal)} buổi`
+        : `- Điểm danh tháng này: ${invoice.fullCount} buổi đủ${
+            invoice.halfCount > 0 ? `, ${invoice.halfCount} nửa buổi` : ''
+          }${
+            invoice.excusedCount + invoice.unexcusedCount > 0
+              ? `, nghỉ ${invoice.excusedCount + invoice.unexcusedCount} buổi`
+              : ''
+          }`,
+      invoice.isPackageMode
+        ? `- Quỹ buổi hiện tại: ${
+            invoice.packageRemainingSessions < 0
+              ? `Đã học vượt ${formatSessionCount(Math.abs(invoice.packageRemainingSessions))} buổi (sẽ trừ tiếp vào gói mới)`
+              : `Còn lại ${formatSessionCount(invoice.packageRemainingSessions)} buổi`
+          }`
+        : `- Học phí tháng: ${formatVND(invoice.sessionTuition)}`,
+      qrPackageSessions
+        ? `- Đăng ký gói tiếp theo (${qrPackageSessions} buổi): ${formatVND(
+            invoice.packagesToRenew > 0
+              ? invoice.packageTuitionDue
+              : invoice.packageFee
+          )}`
+        : null,
       invoice.carryOverDebt > 0
-        ? `- Nợ tháng trước chuyển sang: +${formatVND(invoice.carryOverDebt)}`
+        ? `- Nợ cũ chuyển sang: +${formatVND(invoice.carryOverDebt)}`
         : invoice.carryOverDebt < 0
-        ? `- Tiền dư tháng trước trừ đi: -${formatVND(Math.abs(invoice.carryOverDebt))}`
+        ? `- Tiền dư cũ trừ đi: -${formatVND(Math.abs(invoice.carryOverDebt))}`
         : null,
       invoice.adjustmentAmount !== 0
-        ? `- ${invoice.adjustmentNote || (invoice.adjustmentAmount > 0 ? 'Phụ thu tài liệu' : 'Giảm học phí')}: ${
-            invoice.adjustmentAmount > 0 ? '+' : '-'
-          }${formatVND(Math.abs(invoice.adjustmentAmount))}`
-        : null,
-      invoice.totalPaid > 0 ? `- Đã đóng: -${formatVND(invoice.totalPaid)}` : null,
-      `👉 SỐ TIỀN CẦN ĐÓNG: ${formatVND(invoice.remainingDue)}`,
-      profile.bankAccountNo
-        ? `\n🏦 Chuyển khoản: ${bankDisplayName}\n- Số TK: ${profile.bankAccountNo} (${profile.bankAccountName})\n- Nội dung: ${buildTransferDescription(
-            profile,
-            invoice.student.fullName,
-            invoice.month
+        ? `- ${
+            invoice.adjustmentNote ||
+            (invoice.adjustmentAmount > 0 ? 'Phụ thu tài liệu' : 'Giảm học phí')
+          }: ${invoice.adjustmentAmount > 0 ? '+' : '-'}${formatVND(
+            Math.abs(invoice.adjustmentAmount)
           )}`
+        : null,
+      `👉 SỐ TIỀN CẦN ĐÓNG: ${formatVND(effectivePayableAmount)}`,
+      profile.bankAccountNo
+        ? `\n🏦 Chuyển khoản: ${bankDisplayName}\n- Số TK: ${profile.bankAccountNo} (${profile.bankAccountName})\n- Nội dung: ${transferDesc}`
         : null,
       `Xin cảm ơn Quý phụ huynh!`,
     ]
@@ -140,7 +198,9 @@ export const InvoiceModal: React.FC<{
       .join('\n');
 
     await navigator.clipboard.writeText(lines);
-    setExportStatus('✅ Đã chép lời nhắn! Mở Zalo bấm Dán (Ctrl+V) để gửi cho phụ huynh.');
+    setExportStatus(
+      '✅ Đã chép lời nhắn! Mở Zalo bấm Dán (Ctrl+V) để gửi cho phụ huynh.'
+    );
     setTimeout(() => setExportStatus(null), 4500);
   };
 
@@ -155,7 +215,7 @@ export const InvoiceModal: React.FC<{
         onClick={(e) => e.stopPropagation()}
         className="bg-slate-100 rounded-2xl max-w-2xl w-full p-3.5 sm:p-5 shadow-2xl space-y-3.5 my-3"
       >
-        {/* Thanh nút bấm hướng dẫn từng bước cực to & dễ hiểu */}
+        {/* Thanh nút bấm hướng dẫn */}
         <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs sm:text-sm font-bold text-slate-700">
@@ -169,6 +229,21 @@ export const InvoiceModal: React.FC<{
               Đóng
             </button>
           </div>
+
+          {invoice.isPackageMode && invoice.packagesToRenew === 0 && (
+            <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeEarlyPackageRenewal}
+                onChange={(e) => setIncludeEarlyPackageRenewal(e.target.checked)}
+                className="w-4 h-4 accent-indigo-600"
+              />
+              <span>
+                Báo đóng trước gói tiếp theo (+{invoice.packageSize} buổi ={' '}
+                {formatVND(invoice.packageFee)}) trên mã QR này
+              </span>
+            </label>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -196,7 +271,7 @@ export const InvoiceModal: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs sm:text-sm font-bold transition"
             >
               <Download className="w-4 h-4 text-emerald-600" />
-              Tải Ảnh Về Máy
+              Tải Ảnh
             </button>
 
             <button
@@ -204,7 +279,7 @@ export const InvoiceModal: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs sm:text-sm font-bold transition"
             >
               <MessageCircle className="w-4 h-4 text-sky-600" />
-              Chép Tin Nhắn Chữ
+              Chép Tin Nhắn
             </button>
 
             <button
@@ -215,7 +290,7 @@ export const InvoiceModal: React.FC<{
               In Giấy
             </button>
 
-            {invoice.remainingDue > 0 && onQuickMarkPaid && (
+            {effectivePayableAmount > 0 && onQuickMarkPaid && (
               <button
                 onClick={() => {
                   onQuickMarkPaid();
@@ -223,8 +298,14 @@ export const InvoiceModal: React.FC<{
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-sm transition ml-auto"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                Đánh dấu Đã Thu Đủ
+                {invoice.isPackageMode ? (
+                  <PackagePlus className="w-4 h-4" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                {invoice.isPackageMode
+                  ? `Xác nhận Đã Đóng Gói (+${qrPackageSessions || invoice.packageSize}b)`
+                  : 'Đánh dấu Đã Thu Đủ'}
               </button>
             )}
           </div>
@@ -249,7 +330,9 @@ export const InvoiceModal: React.FC<{
                 {profile.centerName || 'Sổ Học Phí Dễ Dùng'}
               </div>
               <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">
-                PHIẾU BÁO HỌC PHÍ {formatMonthLabel(invoice.month).toUpperCase()}
+                {invoice.isPackageMode
+                  ? 'PHIẾU BÁO HỌC PHÍ & THEO DÕI GÓI BUỔI'
+                  : `PHIẾU BÁO HỌC PHÍ ${formatMonthLabel(invoice.month).toUpperCase()}`}
               </h2>
               <div className="text-xs sm:text-sm text-slate-600 mt-1">
                 Giáo viên: <strong>{profile.teacherName}</strong>
@@ -269,7 +352,7 @@ export const InvoiceModal: React.FC<{
             </div>
           </div>
 
-          {/* Thông tin Học sinh & Tóm tắt chuyên cần */}
+          {/* Thông tin Học sinh & Tóm tắt */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 rounded-xl p-4 border border-slate-200 text-sm">
             <div className="space-y-1">
               <div>
@@ -283,33 +366,62 @@ export const InvoiceModal: React.FC<{
                 {invoice.student.parentPhone ? ` (${invoice.student.parentPhone})` : ''}
               </div>
             </div>
-            <div className="space-y-1 sm:text-right text-xs sm:text-sm">
-              <div>
-                Số buổi đi học:{' '}
-                <strong className="text-emerald-700 text-base">
-                  {invoice.fullCount} buổi đủ
-                </strong>
-                {invoice.halfCount > 0 && (
-                  <>
-                    {' '}
-                    + <strong className="text-amber-700">{invoice.halfCount} nửa buổi</strong>
-                  </>
-                )}
+
+            {invoice.isPackageMode ? (
+              <div className="space-y-1 sm:text-right text-xs sm:text-sm">
+                <div>
+                  Đã đóng: <strong>{formatSessionCount(invoice.packagePurchasedSessions)} buổi</strong> • Đã học:{' '}
+                  <strong>{formatSessionCount(invoice.packageUsedSessionsTotal)} buổi</strong>
+                </div>
+                <div>
+                  Số buổi còn lại:{' '}
+                  <strong
+                    className={
+                      invoice.packageExhausted
+                        ? 'text-rose-600 text-base'
+                        : invoice.packageLowWarning
+                        ? 'text-amber-700 text-base'
+                        : 'text-emerald-700 text-base'
+                    }
+                  >
+                    {invoice.packageRemainingSessions < 0
+                      ? `Học vượt ${formatSessionCount(
+                          Math.abs(invoice.packageRemainingSessions)
+                        )} buổi`
+                      : `Còn ${formatSessionCount(invoice.packageRemainingSessions)} buổi`}
+                  </strong>
+                </div>
               </div>
-              <div className="text-slate-600">
-                Nghỉ học:{' '}
-                <strong>{invoice.excusedCount + invoice.unexcusedCount} buổi</strong>
-                {invoice.student.billingMode !== 'fixed_monthly'
-                  ? ` • Đơn giá: ${formatVND(invoice.unitFullFee)}/buổi`
-                  : ' • Thu trọn gói tháng'}
+            ) : (
+              <div className="space-y-1 sm:text-right text-xs sm:text-sm">
+                <div>
+                  Số buổi đi học:{' '}
+                  <strong className="text-emerald-700 text-base">
+                    {invoice.fullCount} buổi đủ
+                  </strong>
+                  {invoice.halfCount > 0 && (
+                    <>
+                      {' '}
+                      + <strong className="text-amber-700">{invoice.halfCount} nửa buổi</strong>
+                    </>
+                  )}
+                </div>
+                <div className="text-slate-600">
+                  Nghỉ học:{' '}
+                  <strong>{invoice.excusedCount + invoice.unexcusedCount} buổi</strong>
+                  {invoice.student.billingMode !== 'fixed_monthly'
+                    ? ` • Đơn giá: ${formatVND(invoice.unitFullFee)}/buổi`
+                    : ' • Thu trọn gói tháng'}
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
-          {/* Lịch sử các ngày đi học (Gọn gàng dạng thẻ ngày dễ nhìn cho phụ huynh) */}
+          {/* Chi tiết các ngày điểm danh */}
           <div>
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-              Chi tiết các ngày điểm danh trong {formatMonthLabel(invoice.month)}
+              Chi tiết điểm danh trong {formatMonthLabel(invoice.month)} (
+              {formatSessionCount(invoice.totalSessions)} buổi)
             </h4>
             {invoice.records.length === 0 ? (
               <p className="text-xs text-slate-400 italic">
@@ -343,7 +455,13 @@ export const InvoiceModal: React.FC<{
                       </div>
                     </div>
                     <span className="font-bold">
-                      {invoice.student.billingMode === 'fixed_monthly'
+                      {invoice.isPackageMode
+                        ? r.status === 'full'
+                          ? '-1b'
+                          : r.status === 'half'
+                          ? '-0,5b'
+                          : '0b'
+                        : invoice.student.billingMode === 'fixed_monthly'
                         ? ''
                         : formatVND(r.sessionFee)}
                     </span>
@@ -356,23 +474,87 @@ export const InvoiceModal: React.FC<{
           {/* Bảng Chốt Tiền & Mã QR Chuyển Khoản */}
           <div className="grid grid-cols-1 sm:grid-cols-5 gap-4 pt-2 items-center">
             <div className="sm:col-span-3 space-y-2 bg-indigo-50/70 rounded-2xl p-4 border border-indigo-100 text-sm">
-              <div className="flex justify-between text-slate-700">
-                <span>
-                  Học phí {formatMonthLabel(invoice.month)} ({invoice.totalSessions} buổi):
-                </span>
-                <strong>{formatVND(invoice.sessionTuition)}</strong>
-              </div>
+              {invoice.isPackageMode ? (
+                <>
+                  <div className="flex justify-between text-slate-700">
+                    <span>Mức học phí gói chuẩn ({invoice.packageSize} buổi):</span>
+                    <strong>{formatVND(invoice.packageFee)}</strong>
+                  </div>
+
+                  {qrPackageSessions && (
+                    <div className="flex justify-between text-indigo-900 font-semibold">
+                      <span>
+                        Đăng ký gói mới (+{qrPackageSessions} buổi):
+                      </span>
+                      <strong>
+                        {formatVND(
+                          invoice.packagesToRenew > 0
+                            ? invoice.packageTuitionDue
+                            : invoice.packageFee
+                        )}
+                      </strong>
+                    </div>
+                  )}
+
+                  {qrPackageSessions && invoice.packageRemainingSessions !== 0 && (
+                    <div className="text-xs text-slate-600 bg-white/80 rounded-lg px-2.5 py-1.5 border border-indigo-100">
+                      {invoice.packageRemainingSessions < 0 ? (
+                        <>
+                          Đã học vượt{' '}
+                          <strong>
+                            {formatSessionCount(
+                              Math.abs(invoice.packageRemainingSessions)
+                            )}{' '}
+                            buổi
+                          </strong>{' '}
+                          → Sau khi đóng gói +{qrPackageSessions} buổi sẽ còn{' '}
+                          <strong className="text-emerald-700">
+                            {formatSessionCount(
+                              qrPackageSessions + invoice.packageRemainingSessions
+                            )}{' '}
+                            buổi
+                          </strong>
+                          .
+                        </>
+                      ) : (
+                        <>
+                          Cộng nối tiếp{' '}
+                          <strong>
+                            {formatSessionCount(invoice.packageRemainingSessions)} buổi
+                          </strong>{' '}
+                          hiện còn → Tổng quỹ mới:{' '}
+                          <strong className="text-emerald-700">
+                            {formatSessionCount(
+                              qrPackageSessions + invoice.packageRemainingSessions
+                            )}{' '}
+                            buổi
+                          </strong>
+                          .
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex justify-between text-slate-700">
+                  <span>
+                    Học phí {formatMonthLabel(invoice.month)} (
+                    {formatSessionCount(invoice.totalSessions)} buổi):
+                  </span>
+                  <strong>{formatVND(invoice.sessionTuition)}</strong>
+                </div>
+              )}
 
               {invoice.carryOverDebt > 0 && (
                 <div className="flex justify-between text-amber-800">
-                  <span>Nợ cũ tháng trước chuyển sang:</span>
+                  <span>Nợ cũ chuyển sang:</span>
                   <strong>+{formatVND(invoice.carryOverDebt)}</strong>
                 </div>
               )}
 
               {invoice.carryOverDebt < 0 && (
                 <div className="flex justify-between text-emerald-700">
-                  <span>Tiền dư tháng trước trừ đi:</span>
+                  <span>Tiền dư cũ trừ đi:</span>
                   <strong>-{formatVND(Math.abs(invoice.carryOverDebt))}</strong>
                 </div>
               )}
@@ -397,7 +579,7 @@ export const InvoiceModal: React.FC<{
                 </div>
               )}
 
-              {invoice.totalPaid > 0 && (
+              {!invoice.isPackageMode && invoice.totalPaid > 0 && (
                 <div className="flex justify-between text-emerald-700">
                   <span>Đã đóng trong tháng:</span>
                   <strong>-{formatVND(invoice.totalPaid)}</strong>
@@ -409,7 +591,7 @@ export const InvoiceModal: React.FC<{
                   CẦN THANH TOÁN:
                 </span>
                 <span className="text-2xl font-extrabold text-rose-600">
-                  {formatVND(invoice.remainingDue)}
+                  {formatVND(effectivePayableAmount)}
                 </span>
               </div>
 
@@ -427,13 +609,7 @@ export const InvoiceModal: React.FC<{
                   </div>
                   <div>
                     Nội dung CK:{' '}
-                    <strong className="text-slate-900">
-                      {buildTransferDescription(
-                        profile,
-                        invoice.student.fullName,
-                        invoice.month
-                      )}
-                    </strong>
+                    <strong className="text-slate-900">{transferDesc}</strong>
                   </div>
                 </div>
               ) : (

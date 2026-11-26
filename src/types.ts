@@ -1,6 +1,6 @@
 export type AttendanceStatus = 'full' | 'half' | 'excused' | 'unexcused';
 
-export type BillingMode = 'monthly' | 'fixed_monthly' | 'daily';
+export type BillingMode = 'monthly' | 'package' | 'fixed_monthly' | 'daily';
 
 export type StudentColor =
   | 'blue'
@@ -12,7 +12,11 @@ export type StudentColor =
   | 'fuchsia'
   | 'orange';
 
-export type PaymentType = 'monthly_settlement' | 'daily_single' | 'partial';
+export type PaymentType =
+  | 'monthly_settlement'
+  | 'package_purchase'
+  | 'daily_single'
+  | 'partial';
 
 export type PaymentMethod = 'transfer' | 'cash';
 
@@ -22,6 +26,17 @@ export type ExpenseCategory =
   | 'snacks_rewards'
   | 'supplies'
   | 'other';
+
+export interface LocalTeacherAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  centerName: string;
+  phone: string;
+  passwordHash: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
 
 export interface ClassGroup {
   id: string;
@@ -33,6 +48,12 @@ export interface ClassGroup {
   fullSessionFee: number;
   halfSessionFee: number;
   fixedMonthlyFee?: number;
+  /** Cách thu phí mặc định cho học sinh mới thêm vào lớp */
+  defaultBillingMode?: BillingMode;
+  /** Số buổi mặc định cho 1 gói/khóa học (VD: 10 buổi) */
+  defaultPackageSessions?: number;
+  /** Học phí trọn gói 1 khóa mặc định của lớp */
+  defaultPackageFee?: number;
   chargeUnexcusedAbsence: boolean;
   color: 'indigo' | 'emerald' | 'amber' | 'rose' | 'cyan';
   defaultAssistantTeacher?: string;
@@ -50,6 +71,12 @@ export interface Student {
   customFullFee?: number;
   customHalfFee?: number;
   customFixedMonthlyFee?: number;
+  /** Số buổi mỗi gói/khóa riêng của học sinh (mặc định lấy theo lớp hoặc 10 buổi) */
+  packageSessions?: number;
+  /** Học phí 1 gói riêng của học sinh (mặc định = packageSessions * đơn giá buổi) */
+  customPackageFee?: number;
+  /** Số buổi đã đóng sẵn từ trước khi nhập vào sổ (có thể âm nếu đang nợ buổi khóa cũ) */
+  initialPrepaidSessions?: number;
   color?: StudentColor;
   active: boolean;
   joinedAt: string;
@@ -97,6 +124,10 @@ export interface PaymentRecord {
   type: PaymentType;
   method: PaymentMethod;
   attendanceId?: string;
+  /** Số buổi cộng thêm vào quỹ buổi khi phụ huynh đóng gói khóa học */
+  packageSessions?: number;
+  /** Giá gốc của gói buổi trong lần thu này (để tách riêng với tiền sách/giảm giá) */
+  packageBaseAmount?: number;
   note?: string;
 }
 
@@ -160,4 +191,20 @@ export interface StudentMonthlyBillingSummary {
   remainingDue: number;
   records: AttendanceRecord[];
   payments: PaymentRecord[];
+
+  // Thông tin Gói số buổi / Khóa học (khi billingMode === 'package')
+  isPackageMode: boolean;
+  packageSize: number;
+  packageFee: number;
+  packagePurchasedSessions: number;
+  packageUsedSessionsTotal: number;
+  packageRemainingSessions: number;
+  /** Còn > 0 và <= 2 buổi: Cảnh báo sắp hết khóa */
+  packageLowWarning: boolean;
+  /** Còn <= 0 buổi: Đã hết khóa hoặc học quá số buổi đã đóng */
+  packageExhausted: boolean;
+  /** Số gói cần đóng mới khi đã hết gói (thường là 1 gói) */
+  packagesToRenew: number;
+  /** Tiền học phí gói cần đóng mới */
+  packageTuitionDue: number;
 }

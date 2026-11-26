@@ -1,28 +1,72 @@
-import { AppDatabase, AttendanceRecord, MonthlyAdjustment, PaymentRecord } from '../types';
+import {
+  AppDatabase,
+  AttendanceRecord,
+  MonthlyAdjustment,
+  PaymentRecord,
+  TeacherProfile,
+} from '../types';
 import {
   getCurrentMonthISO,
   getDatesOfClassInMonth,
   getTodayISO,
+  removeVietnameseTones,
   shiftMonthISO,
 } from '../utils/format';
 
-export function createSampleDatabase(): AppDatabase {
+export function createBlankDatabase(
+  profileOverrides?: Partial<TeacherProfile>
+): AppDatabase {
+  const teacherName = profileOverrides?.teacherName?.trim() || 'Giáo viên';
+  const centerName =
+    profileOverrides?.centerName?.trim() || `Lớp Học ${teacherName}`;
+  const defaultAccountName = removeVietnameseTones(teacherName).toUpperCase();
+
+  return {
+    profile: {
+      teacherName,
+      centerName,
+      phone: profileOverrides?.phone?.trim() || '',
+      bankCode: profileOverrides?.bankCode || 'MB',
+      bankAccountNo: profileOverrides?.bankAccountNo || '',
+      bankAccountName: profileOverrides?.bankAccountName || defaultAccountName,
+      transferPrefix: profileOverrides?.transferPrefix || 'HP',
+    },
+    classes: [],
+    students: [],
+    attendance: [],
+    adjustments: [],
+    payments: [],
+    expenses: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createSampleDatabase(
+  profileOverrides?: Partial<TeacherProfile>
+): AppDatabase {
   const currentMonth = getCurrentMonthISO();
   const prevMonth = shiftMonthISO(currentMonth, -1);
   const today = getTodayISO();
 
+  const teacherName = profileOverrides?.teacherName?.trim() || 'Giáo viên';
+  const centerName =
+    profileOverrides?.centerName?.trim() || `Lớp Học ${teacherName}`;
+
   const classes = [
     {
       id: 'cls-eng-kids',
-      name: 'Tiếng Anh Lớp 5 (T2 - T4 - T6)',
+      name: 'Tiếng Anh Giao Tiếp (Gói 10 buổi)',
       subject: 'Tiếng Anh',
       weekdays: [1, 3, 5],
       timeSlot: '17:30 - 19:00',
       fullSessionFee: 100000,
       halfSessionFee: 50000,
+      defaultBillingMode: 'package' as const,
+      defaultPackageSessions: 10,
+      defaultPackageFee: 1000000,
       chargeUnexcusedAbsence: false,
       color: 'indigo' as const,
-      note: 'Nghỉ báo trước được trừ tiền học phí.',
+      note: 'Thu trước theo gói 10 buổi, điểm danh trừ dần tự động.',
     },
     {
       id: 'cls-math-3',
@@ -32,9 +76,10 @@ export function createSampleDatabase(): AppDatabase {
       timeSlot: '18:00 - 19:30',
       fullSessionFee: 80000,
       halfSessionFee: 40000,
+      defaultBillingMode: 'monthly' as const,
       chargeUnexcusedAbsence: false,
       color: 'emerald' as const,
-      note: 'Luyện đề cơ bản & bám sát trên lớp.',
+      note: 'Tính theo số buổi thực học cuối tháng thu.',
     },
   ];
 
@@ -45,9 +90,12 @@ export function createSampleDatabase(): AppDatabase {
       fullName: 'Nguyễn Minh Khang',
       parentName: 'Chị Lan (Mẹ)',
       parentPhone: '0908123456',
-      billingMode: 'monthly' as const,
+      billingMode: 'package' as const,
+      packageSessions: 10,
+      customPackageFee: 1000000,
       active: true,
       joinedAt: `${prevMonth}-01`,
+      note: 'Đang còn 1.5 buổi trong gói -> Hệ thống báo Sắp hết gói',
     },
     {
       id: 'stu-2',
@@ -55,10 +103,12 @@ export function createSampleDatabase(): AppDatabase {
       fullName: 'Trần Bảo Ngọc',
       parentName: 'Chị Hương (Mẹ)',
       parentPhone: '0919234567',
-      billingMode: 'monthly' as const,
+      billingMode: 'package' as const,
+      packageSessions: 10,
+      customPackageFee: 1000000,
       active: true,
       joinedAt: `${currentMonth}-01`,
-      note: 'Thứ 6 về sớm học đàn tính nửa buổi',
+      note: 'Mới đóng gói 10 buổi đầu tháng',
     },
     {
       id: 'stu-3',
@@ -66,23 +116,23 @@ export function createSampleDatabase(): AppDatabase {
       fullName: 'Lê Hoàng Gia Huy',
       parentName: 'Anh Tuấn (Bố)',
       parentPhone: '0987654321',
-      billingMode: 'daily' as const,
+      billingMode: 'package' as const,
+      packageSessions: 10,
+      customPackageFee: 1000000,
+      initialPrepaidSessions: 5,
       active: true,
       joinedAt: `${currentMonth}-01`,
-      note: 'Đóng tiền lẻ từng buổi',
+      note: 'Đã học vượt 1 buổi qua gói cũ -> Cần đóng gói mới (tự trừ bù)',
     },
     {
       id: 'stu-4',
-      classId: 'cls-eng-kids',
+      classId: 'cls-math-3',
       fullName: 'Phạm Hà My',
       parentName: 'Chị Thảo (Mẹ)',
       parentPhone: '0933445566',
       billingMode: 'monthly' as const,
-      customFullFee: 80000,
-      customHalfFee: 40000,
       active: true,
       joinedAt: `${currentMonth}-01`,
-      note: 'Ưu đãi con đồng nghiệp 80k/buổi',
     },
     {
       id: 'stu-5',
@@ -94,109 +144,119 @@ export function createSampleDatabase(): AppDatabase {
       active: true,
       joinedAt: `${currentMonth}-01`,
     },
-    {
-      id: 'stu-6',
-      classId: 'cls-math-3',
-      fullName: 'Đặng Ngọc Khánh Vy',
-      parentName: 'Chị Yến (Mẹ)',
-      parentPhone: '0966112233',
-      billingMode: 'monthly' as const,
-      active: true,
-      joinedAt: `${currentMonth}-01`,
-    },
   ];
 
   const attendance: AttendanceRecord[] = [];
   const payments: PaymentRecord[] = [];
   const adjustments: MonthlyAdjustment[] = [
     {
-      id: `stu-1_${currentMonth}`,
-      studentId: 'stu-1',
+      id: `stu-4_${currentMonth}`,
+      studentId: 'stu-4',
       month: currentMonth,
       amount: 50000,
-      note: 'Tiền in sách bài tập đầu kỳ',
+      note: 'Tiền photo sách bài tập',
     },
   ];
 
-  // Tạo 2 buổi nợ cũ tháng trước của bé Bảo Ngọc (200k chưa đóng để minh hoạ gối nợ cũ)
-  const prevDates = getDatesOfClassInMonth(prevMonth, [1, 3, 5]).slice(-2);
-  prevDates.forEach((date) => {
+  // Minh Khang đã đóng 1 gói 10 buổi tháng trước, học hết 8.5 buổi -> còn 1.5 buổi (Cảnh báo Sắp hết gói!)
+  payments.push({
+    id: 'pay-pkg-stu1',
+    studentId: 'stu-1',
+    classId: 'cls-eng-kids',
+    month: prevMonth,
+    date: `${prevMonth}-02`,
+    amount: 1000000,
+    type: 'package_purchase',
+    method: 'transfer',
+    packageSessions: 10,
+    packageBaseAmount: 1000000,
+    note: 'Đóng gói khóa học 10 buổi',
+  });
+
+  // Bảo Ngọc mới đóng gói 10 buổi tháng này
+  payments.push({
+    id: 'pay-pkg-stu2',
+    studentId: 'stu-2',
+    classId: 'cls-eng-kids',
+    month: currentMonth,
+    date: `${currentMonth}-01`,
+    amount: 1000000,
+    type: 'package_purchase',
+    method: 'transfer',
+    packageSessions: 10,
+    packageBaseAmount: 1000000,
+    note: 'Đóng gói khóa học 10 buổi',
+  });
+
+  const prevEngDates = getDatesOfClassInMonth(prevMonth, [1, 3, 5]).slice(-3);
+  prevEngDates.forEach((date) => {
     attendance.push({
-      id: `stu-2_${date}`,
+      id: `stu-1_${date}`,
       classId: 'cls-eng-kids',
-      studentId: 'stu-2',
+      studentId: 'stu-1',
       date,
       status: 'full',
-      sessionFee: 100000,
+      sessionFee: 0,
       paidInline: false,
     });
   });
 
-  // Dữ liệu điểm danh từ đầu tháng đến hôm nay
-  const engDates = getDatesOfClassInMonth(currentMonth, [1, 3, 5]).filter((d) => d <= today);
-  engDates.slice(0, 7).forEach((date, idx) => {
-    const khangStatus = idx === 3 ? 'excused' : 'full';
+  const engDates = getDatesOfClassInMonth(currentMonth, [1, 3, 5]).filter(
+    (d) => d <= today
+  );
+  const sampleEngDates =
+    engDates.length >= 6
+      ? engDates.slice(0, 6)
+      : getDatesOfClassInMonth(currentMonth, [1, 3, 5]).slice(0, 6);
+
+  sampleEngDates.forEach((date, idx) => {
+    // Minh Khang: tháng trước 3 buổi + tháng này 5.5 buổi = 8.5 buổi -> còn 1.5 buổi!
+    const khangStatus = idx === 5 ? 'half' : 'full';
     attendance.push({
       id: `stu-1_${date}`,
       classId: 'cls-eng-kids',
       studentId: 'stu-1',
       date,
       status: khangStatus,
-      sessionFee: khangStatus === 'full' ? 100000 : 0,
+      sessionFee: 0,
       paidInline: false,
-      note: khangStatus === 'excused' ? 'Mẹ xin nghỉ ốm' : undefined,
     });
 
-    const ngocStatus = idx === 2 ? 'half' : idx === 4 ? 'excused' : 'full';
+    // Bảo Ngọc: học 4 buổi, nghỉ 2 buổi -> còn 6 buổi
+    const ngocStatus = idx >= 4 ? 'excused' : 'full';
     attendance.push({
       id: `stu-2_${date}`,
       classId: 'cls-eng-kids',
       studentId: 'stu-2',
       date,
       status: ngocStatus,
-      sessionFee: ngocStatus === 'full' ? 100000 : ngocStatus === 'half' ? 50000 : 0,
+      sessionFee: 0,
       paidInline: false,
     });
 
-    const huyPaid = idx < 5;
-    const attId = `stu-3_${date}`;
+    // Gia Huy: có sẵn 5 buổi đầu kỳ, học 6 buổi -> âm -1 buổi (Quá gói -> Cần đóng gói mới!)
     attendance.push({
-      id: attId,
+      id: `stu-3_${date}`,
       classId: 'cls-eng-kids',
       studentId: 'stu-3',
       date,
       status: 'full',
-      sessionFee: 100000,
-      paidInline: huyPaid,
+      sessionFee: 0,
+      paidInline: false,
     });
-    if (huyPaid) {
-      payments.push({
-        id: `pay-inline-${attId}`,
-        studentId: 'stu-3',
-        classId: 'cls-eng-kids',
-        month: currentMonth,
-        date,
-        amount: 100000,
-        type: 'daily_single',
-        method: 'cash',
-        attendanceId: attId,
-        note: `Thu lẻ ngày ${date.slice(8, 10)}/${date.slice(5, 7)}`,
-      });
-    }
+  });
 
+  const mathDates = getDatesOfClassInMonth(currentMonth, [2, 4, 6]).slice(0, 6);
+  mathDates.forEach((date) => {
     attendance.push({
       id: `stu-4_${date}`,
-      classId: 'cls-eng-kids',
+      classId: 'cls-math-3',
       studentId: 'stu-4',
       date,
       status: 'full',
       sessionFee: 80000,
       paidInline: false,
     });
-  });
-
-  const mathDates = getDatesOfClassInMonth(currentMonth, [2, 4, 6]).filter((d) => d <= today);
-  mathDates.slice(0, 6).forEach((date) => {
     attendance.push({
       id: `stu-5_${date}`,
       classId: 'cls-math-3',
@@ -206,31 +266,19 @@ export function createSampleDatabase(): AppDatabase {
       sessionFee: 80000,
       paidInline: false,
     });
-    attendance.push({
-      id: `stu-6_${date}`,
-      classId: 'cls-math-3',
-      studentId: 'stu-6',
-      date,
-      status: 'full',
-      sessionFee: 80000,
-      paidInline: false,
-    });
   });
 
-  if (mathDates.length > 0) {
-    const ducAnhTotal = Math.min(6, mathDates.length) * 80000;
-    payments.push({
-      id: 'pay-settle-stu5',
-      studentId: 'stu-5',
-      classId: 'cls-math-3',
-      month: currentMonth,
-      date: today,
-      amount: ducAnhTotal,
-      type: 'monthly_settlement',
-      method: 'transfer',
-      note: 'Phụ huynh chuyển khoản đủ qua QR',
-    });
-  }
+  payments.push({
+    id: 'pay-settle-stu5',
+    studentId: 'stu-5',
+    classId: 'cls-math-3',
+    month: currentMonth,
+    date: today,
+    amount: mathDates.length * 80000,
+    type: 'monthly_settlement',
+    method: 'transfer',
+    note: 'Phụ huynh chuyển khoản đủ qua QR',
+  });
 
   const expenses = [
     {
@@ -241,25 +289,19 @@ export function createSampleDatabase(): AppDatabase {
       title: 'Photo đề ôn tập tháng cho 2 lớp',
       amount: 150000,
     },
-    {
-      id: 'exp-2',
-      date: `${currentMonth}-12`,
-      month: currentMonth,
-      category: 'rent_utilities' as const,
-      title: 'Tiền điện điều hoà & nước uống lớp học',
-      amount: 300000,
-    },
   ];
 
   return {
     profile: {
-      teacherName: 'Cô Minh Thư',
-      centerName: 'Lớp Dạy Thêm Cô Minh Thư',
-      phone: '0912 345 678',
-      bankCode: 'MB',
-      bankAccountNo: '0912345678',
-      bankAccountName: 'NGUYEN MINH THU',
-      transferPrefix: 'HP',
+      teacherName,
+      centerName,
+      phone: profileOverrides?.phone || '',
+      bankCode: profileOverrides?.bankCode || 'MB',
+      bankAccountNo: profileOverrides?.bankAccountNo || '',
+      bankAccountName:
+        profileOverrides?.bankAccountName ||
+        removeVietnameseTones(teacherName).toUpperCase(),
+      transferPrefix: profileOverrides?.transferPrefix || 'HP',
     },
     classes,
     students,

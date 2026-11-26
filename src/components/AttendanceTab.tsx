@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarCheck,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Coins,
+  Eye,
+  PackagePlus,
   PlusCircle,
   QrCode,
   Sparkles,
@@ -20,6 +23,7 @@ import {
   formatCompactVND,
   formatDayMonth,
   formatMonthLabel,
+  formatSessionCount,
   formatShortDate,
   formatVND,
   getClassSessionDatesForSheet,
@@ -50,6 +54,8 @@ export const AttendanceTab: React.FC<{
     toggleInlineDailyPayment,
     upsertMonthlyAdjustment,
     quickSettleStudentMonth,
+    purchaseCoursePackage,
+    resetToSampleData,
   } = useApp();
 
   const todayISO = getTodayISO();
@@ -57,7 +63,6 @@ export const AttendanceTab: React.FC<{
     initialClassId || db.classes[0]?.id || ''
   );
 
-  // Tự động ưu tiên chế độ Điểm danh Hôm nay trên màn hình nhỏ (Điện thoại) và Bảng Tháng trên Máy tính
   const [mode, setMode] = useState<'today' | 'sheet'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 1024 ? 'today' : 'sheet'
   );
@@ -65,7 +70,6 @@ export const AttendanceTab: React.FC<{
   const [selectedDate, setSelectedDate] = useState<string>(todayISO);
   const [selectedMonth, setSelectedMonth] = useState<string>(todayISO.slice(0, 7));
 
-  // Modal Phiếu QR & Modal Cộng sách/Giảm phí
   const [invoiceStudentId, setInvoiceStudentId] = useState<string | null>(null);
   const [adjustStudentId, setAdjustStudentId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
@@ -80,7 +84,7 @@ export const AttendanceTab: React.FC<{
 
   const showFeedback = (msg: string) => {
     setFeedbackBanner(msg);
-    window.setTimeout(() => setFeedbackBanner(null), 3000);
+    window.setTimeout(() => setFeedbackBanner(null), 3200);
   };
 
   const activeClass = useMemo(
@@ -121,7 +125,10 @@ export const AttendanceTab: React.FC<{
   );
 
   const summaryByStudentId = useMemo(
-    () => new Map<string, StudentMonthlyBillingSummary>(summaries.map((s) => [s.student.id, s])),
+    () =>
+      new Map<string, StudentMonthlyBillingSummary>(
+        summaries.map((s) => [s.student.id, s])
+      ),
     [summaries]
   );
 
@@ -136,15 +143,16 @@ export const AttendanceTab: React.FC<{
     let billed = 0;
     let paid = 0;
     let due = 0;
+    let lowPkgCount = 0;
     for (const s of summaries) {
       billed += s.totalBilled;
       paid += s.totalPaid;
       due += s.remainingDue;
+      if (s.packageLowWarning || s.packageExhausted) lowPkgCount++;
     }
-    return { billed, paid, due };
+    return { billed, paid, due, lowPkgCount };
   }, [summaries]);
 
-  // Các ngày gợi ý gần hôm nay để bấm chọn nhanh ở chế độ "Điểm danh Buổi Hôm Nay"
   const quickSessionDates = useMemo(() => {
     if (!activeClass) return [todayISO];
     const currentMonthDates = getClassSessionDatesForSheet(
@@ -152,14 +160,18 @@ export const AttendanceTab: React.FC<{
       activeClass,
       db.attendance.filter((a) => a.classId === activeClass.id)
     );
-    const merged = Array.from(new Set([...currentMonthDates, todayISO, selectedDate])).sort();
-    // Lấy xung quanh hôm nay tối đa 6 ngày để không rối mắt
+    const merged = Array.from(
+      new Set([...currentMonthDates, todayISO, selectedDate])
+    ).sort();
     const todayIdx = merged.findIndex((d) => d >= todayISO);
-    const start = Math.max(0, (todayIdx === -1 ? merged.length - 1 : todayIdx) - 3);
+    const start = Math.max(
+      0,
+      (todayIdx === -1 ? merged.length - 1 : todayIdx) - 3
+    );
     return merged.slice(start, start + 6);
   }, [activeClass, db.attendance, todayISO, selectedDate]);
 
-  // Khi chưa có lớp học nào
+  // Khi tài khoản mới đăng ký chưa có lớp học nào -> Sổ sạch sẽ mang tên chính giáo viên đó!
   if (!activeClass) {
     return (
       <div className="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-8 sm:p-12 text-center space-y-4">
@@ -167,37 +179,44 @@ export const AttendanceTab: React.FC<{
           <CalendarCheck className="w-8 h-8" />
         </div>
         <h2 className="text-xl font-extrabold text-slate-900">
-          Chào mừng Thầy/Cô! Hãy tạo Lớp học đầu tiên
+          Chào mừng {db.profile.teacherName}! Sổ học phí của bạn đã sẵn sàng
         </h2>
-        <p className="text-sm sm:text-base text-slate-600 max-w-md mx-auto">
-          Chỉ mất 30 giây nhập Tên lớp, Thứ học và Tiền học 1 buổi để bắt đầu điểm danh tính tiền tự động.
+        <p className="text-sm sm:text-base text-slate-600 max-w-lg mx-auto">
+          Sổ của bạn đang trống sạch sẽ. Hãy tạo Lớp học đầu tiên (hỗ trợ cả thu cuối tháng và thu trước theo gói số buổi), hoặc bấm xem thử bộ dữ liệu mẫu.
         </p>
-        {onGoToClasses && (
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          {onGoToClasses && (
+            <button
+              onClick={onGoToClasses}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-base font-bold shadow-sm transition"
+            >
+              <PlusCircle className="w-5 h-5" />
+              Tạo Lớp Học Đầu Tiên
+            </button>
+          )}
           <button
-            onClick={onGoToClasses}
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-base font-bold shadow-sm transition"
+            onClick={() => resetToSampleData()}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold transition"
           >
-            <PlusCircle className="w-5 h-5" />
-            Bấm vào đây để Tạo Lớp Học
+            <Eye className="w-4 h-4 text-indigo-600" />
+            Xem thử dữ liệu mẫu
           </button>
-        )}
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      {/* Thông báo xác nhận to rõ khi vừa bấm nút */}
       {feedbackBanner && (
         <div className="fixed bottom-20 xl:bottom-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white text-sm font-bold px-5 py-3 rounded-full shadow-xl">
           {feedbackBanner}
         </div>
       )}
 
-      {/* BƯỚC 1: CHỌN LỚP + NÚT CHUYỂN CHẾ ĐỘ TO RÕ */}
+      {/* BƯỚC 1: CHỌN LỚP + NÚT CHUYỂN CHẾ ĐỘ */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Các nút chọn lớp to rõ */}
           <div className="space-y-1.5">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
               Đang mở lớp học:
@@ -223,7 +242,6 @@ export const AttendanceTab: React.FC<{
             </div>
           </div>
 
-          {/* Cụm Chuyển Chế độ + Hoàn tác nếu bấm nhầm */}
           <div className="flex flex-wrap items-center gap-2 self-start lg:self-end">
             {canUndo && (
               <button
@@ -268,11 +286,11 @@ export const AttendanceTab: React.FC<{
           </div>
         </div>
 
-        {/* Tóm tắt nhanh tiền của Lớp đang chọn */}
-        <div className="grid grid-cols-3 gap-2.5 pt-3 border-t border-slate-100 text-center sm:text-left">
+        {/* Tóm tắt nhanh của Lớp */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-100 text-center sm:text-left">
           <div className="bg-slate-50 rounded-xl px-3 py-2.5 border border-slate-200/70">
             <div className="text-[11px] sm:text-xs font-semibold text-slate-500">
-              Tổng phí lớp ({formatMonthLabel(selectedMonth)})
+              Tổng phí ({formatMonthLabel(selectedMonth)})
             </div>
             <div className="text-sm sm:text-lg font-extrabold text-slate-900">
               {formatVND(classTotals.billed)}
@@ -292,6 +310,14 @@ export const AttendanceTab: React.FC<{
             </div>
             <div className="text-sm sm:text-lg font-extrabold text-rose-600">
               {formatVND(classTotals.due)}
+            </div>
+          </div>
+          <div className="bg-amber-50/70 rounded-xl px-3 py-2.5 border border-amber-200/70">
+            <div className="text-[11px] sm:text-xs font-semibold text-amber-800">
+              Sắp hết / Hết gói buổi
+            </div>
+            <div className="text-sm sm:text-lg font-extrabold text-amber-700">
+              {classTotals.lowPkgCount} em
             </div>
           </div>
         </div>
@@ -314,7 +340,7 @@ export const AttendanceTab: React.FC<{
         </div>
       ) : mode === 'today' ? (
         /* =====================================================================
-           CHẾ ĐỘ 1: ĐIỂM DANH 1 CHẠM THEO BUỔI (CỰC TO RÕ CHO ĐIỆN THOẠI & NGƯỜI LỚN TUỔI)
+           CHẾ ĐỘ 1: ĐIỂM DANH 1 CHẠM THEO BUỔI
            ===================================================================== */
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 bg-slate-50/80 border-b border-slate-200 space-y-3">
@@ -333,11 +359,10 @@ export const AttendanceTab: React.FC<{
                   )}
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                  Mẹo nhanh: Bấm nút xanh <strong>"Cả lớp đi học đủ"</strong>, sau đó em nào nghỉ mới bấm <strong>"Nghỉ (0đ)"</strong>.
+                  Mẹo nhanh: Bấm nút xanh <strong>"Cả lớp đi học đủ"</strong>, sau đó em nào nghỉ mới bấm <strong>"Nghỉ"</strong>.
                 </p>
               </div>
 
-              {/* Chọn ngày khác nếu điểm danh bù */}
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-slate-500">Đổi ngày:</span>
                 <input
@@ -354,7 +379,6 @@ export const AttendanceTab: React.FC<{
               </div>
             </div>
 
-            {/* Các nút chọn nhanh buổi học gần đây */}
             <div className="flex flex-wrap items-center gap-1.5">
               {quickSessionDates.map((d) => {
                 const isSel = d === selectedDate;
@@ -380,7 +404,6 @@ export const AttendanceTab: React.FC<{
               })}
             </div>
 
-            {/* Nút KHỔNG LỒ 1 chạm chấm cả lớp đi học */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
@@ -417,7 +440,6 @@ export const AttendanceTab: React.FC<{
             </div>
           </div>
 
-          {/* Danh sách từng em với 3 nút bấm rất to */}
           <div className="divide-y divide-slate-100">
             {studentsInClass.map((stu, idx) => {
               const rec = attendanceMap.get(`${stu.id}_${selectedDate}`);
@@ -447,29 +469,72 @@ export const AttendanceTab: React.FC<{
                       {idx + 1}
                     </div>
                     <div>
-                      <div className="font-extrabold text-slate-900 text-base">
-                        {stu.fullName}
+                      <div className="font-extrabold text-slate-900 text-base flex flex-wrap items-center gap-2">
+                        <span>{stu.fullName}</span>
+                        {sum?.packageLowWarning && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3" />
+                            Sắp hết gói (Còn {formatSessionCount(sum.packageRemainingSessions)}b)
+                          </span>
+                        )}
+                        {sum?.packageExhausted && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-extrabold">
+                            {sum.packageRemainingSessions < 0
+                              ? `Quá gói ${formatSessionCount(Math.abs(sum.packageRemainingSessions))}b`
+                              : 'Đã hết gói (0b)'}
+                          </span>
+                        )}
                       </div>
+
                       <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
-                        <span>
-                          Tháng này:{' '}
-                          <strong className="text-slate-700">
-                            {sum?.totalSessions || 0} buổi
-                          </strong>
-                        </span>
-                        <span>•</span>
-                        <span>
-                          Cần thu:{' '}
-                          <strong
-                            className={
-                              (sum?.remainingDue || 0) > 0
-                                ? 'text-rose-600'
-                                : 'text-emerald-700'
-                            }
-                          >
-                            {formatVND(sum?.remainingDue || 0)}
-                          </strong>
-                        </span>
+                        {sum?.isPackageMode ? (
+                          <>
+                            <span>
+                              Gói {sum.packageSize}b • Còn lại:{' '}
+                              <strong
+                                className={
+                                  sum.packageExhausted
+                                    ? 'text-rose-600'
+                                    : sum.packageLowWarning
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {formatSessionCount(sum.packageRemainingSessions)} buổi
+                              </strong>
+                            </span>
+                            {sum.remainingDue > 0 && (
+                              <>
+                                <span>•</span>
+                                <span className="text-rose-600 font-bold">
+                                  Cần đóng gói mới: {formatVND(sum.remainingDue)}
+                                </span>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>
+                              Tháng này:{' '}
+                              <strong className="text-slate-700">
+                                {formatSessionCount(sum?.totalSessions || 0)} buổi
+                              </strong>
+                            </span>
+                            <span>•</span>
+                            <span>
+                              Cần thu:{' '}
+                              <strong
+                                className={
+                                  (sum?.remainingDue || 0) > 0
+                                    ? 'text-rose-600'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {formatVND(sum?.remainingDue || 0)}
+                              </strong>
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -487,7 +552,9 @@ export const AttendanceTab: React.FC<{
                     >
                       ✓ Đi học
                       <div className="text-[11px] font-medium opacity-85">
-                        {stu.billingMode === 'fixed_monthly'
+                        {stu.billingMode === 'package'
+                          ? '-1 buổi'
+                          : stu.billingMode === 'fixed_monthly'
                           ? 'Trọn tháng'
                           : formatCompactVND(fullFee)}
                       </div>
@@ -504,7 +571,9 @@ export const AttendanceTab: React.FC<{
                     >
                       ½ Nửa buổi
                       <div className="text-[11px] font-medium opacity-85">
-                        {stu.billingMode === 'fixed_monthly'
+                        {stu.billingMode === 'package'
+                          ? '-0,5 buổi'
+                          : stu.billingMode === 'fixed_monthly'
                           ? 'Trọn tháng'
                           : formatCompactVND(halfFee)}
                       </div>
@@ -520,10 +589,11 @@ export const AttendanceTab: React.FC<{
                       }`}
                     >
                       Nghỉ
-                      <div className="text-[11px] font-medium opacity-85">0đ</div>
+                      <div className="text-[11px] font-medium opacity-85">
+                        {stu.billingMode === 'package' ? '0 buổi' : '0đ'}
+                      </div>
                     </button>
 
-                    {/* Nút thu lẻ ngay nếu học sinh đóng tiền từng buổi */}
                     {rec && rec.sessionFee > 0 && (
                       <button
                         type="button"
@@ -547,10 +617,9 @@ export const AttendanceTab: React.FC<{
         </div>
       ) : (
         /* =====================================================================
-           CHẾ ĐỘ 2: BẢNG ĐIỂM DANH & TÍNH HỌC PHÍ CẢ THÁNG (TẤT CẢ TRÊN 1 MÀN HÌNH)
+           CHẾ ĐỘ 2: BẢNG ĐIỂM DANH & TÍNH HỌC PHÍ CẢ THÁNG
            ===================================================================== */
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {/* Thanh chọn Tháng + Nút Điền nhanh */}
           <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50/70">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -593,7 +662,9 @@ export const AttendanceTab: React.FC<{
                       month: selectedMonth,
                       mode: 'all_full',
                     });
-                    showFeedback('✅ Đã điền đủ lịch cả tháng! Ai nghỉ bạn chỉ cần bấm vào ô đó.');
+                    showFeedback(
+                      '✅ Đã điền đủ lịch cả tháng! Ai nghỉ bạn chỉ cần bấm vào ô đó.'
+                    );
                   }
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs sm:text-sm font-bold transition"
@@ -604,7 +675,6 @@ export const AttendanceTab: React.FC<{
             </div>
           </div>
 
-          {/* Dòng hướng dẫn ký hiệu cực ngắn & dễ hiểu */}
           <div className="px-4 sm:px-5 py-2.5 bg-indigo-50/60 border-b border-indigo-100 text-xs sm:text-sm text-slate-700 flex flex-wrap items-center justify-between gap-2">
             <div>
               💡 <strong>Cách dùng:</strong> Bấm thẳng vào ô để đổi:{' '}
@@ -617,7 +687,7 @@ export const AttendanceTab: React.FC<{
               </span>{' '}
               →{' '}
               <span className="inline-block px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-bold text-xs mx-0.5">
-                Nghỉ (0đ)
+                Nghỉ
               </span>
             </div>
             <span className="text-xs text-indigo-700 font-semibold">
@@ -625,12 +695,11 @@ export const AttendanceTab: React.FC<{
             </span>
           </div>
 
-          {/* Bảng Ma Trận Điểm Danh + Chốt Học Phí trên cùng 1 hàng */}
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-700">
-                  <th className="py-3 px-3 text-left font-extrabold sticky left-0 bg-slate-50 z-10 min-w-[180px] border-r border-slate-200">
+                  <th className="py-3 px-3 text-left font-extrabold sticky left-0 bg-slate-50 z-10 min-w-[185px] border-r border-slate-200">
                     Học sinh ({studentsInClass.length})
                   </th>
 
@@ -661,16 +730,16 @@ export const AttendanceTab: React.FC<{
                     );
                   })}
 
-                  <th className="py-3 px-2.5 text-center font-extrabold min-w-[74px] bg-slate-50 border-l border-slate-200">
-                    Số buổi
+                  <th className="py-3 px-2.5 text-center font-extrabold min-w-[92px] bg-slate-50 border-l border-slate-200">
+                    Số buổi / Gói
                   </th>
-                  <th className="py-3 px-2.5 text-right font-extrabold min-w-[125px] bg-slate-50">
+                  <th className="py-3 px-2.5 text-right font-extrabold min-w-[120px] bg-slate-50">
                     Sách / Nợ cũ
                   </th>
-                  <th className="py-3 px-3 text-right font-extrabold min-w-[120px] bg-slate-50">
+                  <th className="py-3 px-3 text-right font-extrabold min-w-[125px] bg-slate-50">
                     Cần thu
                   </th>
-                  <th className="py-3 px-3 text-right font-extrabold min-w-[200px] bg-slate-50">
+                  <th className="py-3 px-3 text-right font-extrabold min-w-[215px] bg-slate-50">
                     Gửi Zalo & Thu tiền
                   </th>
                 </tr>
@@ -679,26 +748,32 @@ export const AttendanceTab: React.FC<{
               <tbody className="divide-y divide-slate-200">
                 {studentsInClass.map((stu, idx) => {
                   const sum = summaryByStudentId.get(stu.id);
-                  const { fullFee } = getEffectiveStudentFees(stu, activeClass);
+                  const { fullFee, packageSize, packageFee } = getEffectiveStudentFees(
+                    stu,
+                    activeClass
+                  );
                   const isPaidDone =
-                    sum && sum.totalBilled > 0 && sum.remainingDue === 0;
+                    sum &&
+                    !sum.isPackageMode &&
+                    sum.totalBilled > 0 &&
+                    sum.remainingDue === 0;
 
                   return (
                     <tr key={stu.id} className="hover:bg-slate-50/70">
-                      {/* Cột Tên Học Sinh Cố Định Trái */}
                       <td className="py-3 px-3 sticky left-0 bg-white z-10 border-r border-slate-200">
                         <div className="font-bold text-slate-900 text-sm leading-snug">
                           {idx + 1}. {stu.fullName}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {stu.billingMode === 'fixed_monthly'
+                          {stu.billingMode === 'package'
+                            ? `📦 Gói ${packageSize}b (${formatCompactVND(packageFee)})`
+                            : stu.billingMode === 'fixed_monthly'
                             ? 'Trọn gói tháng'
                             : `${formatCompactVND(fullFee)}/buổi`}
                           {stu.billingMode === 'daily' ? ' • Thu lẻ' : ''}
                         </div>
                       </td>
 
-                      {/* Các Ô Ngày Điểm Danh 1 Chạm */}
                       {sheetDates.map((d) => {
                         const rec = attendanceMap.get(`${stu.id}_${d}`);
                         const isToday = d === todayISO;
@@ -736,15 +811,35 @@ export const AttendanceTab: React.FC<{
                         );
                       })}
 
-                      {/* Tổng số buổi */}
-                      <td className="py-3 px-2.5 text-center border-l border-slate-200">
+                      {/* Cột Số buổi + Quỹ gói */}
+                      <td className="py-3 px-2 text-center border-l border-slate-200">
                         <div className="font-extrabold text-slate-900">
-                          {sum?.totalSessions || 0}
+                          {formatSessionCount(sum?.totalSessions || 0)}b
                         </div>
-                        {(sum?.excusedCount || 0) + (sum?.unexcusedCount || 0) > 0 && (
-                          <div className="text-[11px] text-slate-400">
-                            Nghỉ {(sum?.excusedCount || 0) + (sum?.unexcusedCount || 0)}
+                        {sum?.isPackageMode ? (
+                          <div
+                            className={`mt-0.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                              sum.packageExhausted
+                                ? 'bg-rose-100 text-rose-700'
+                                : sum.packageLowWarning
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {sum.packageRemainingSessions < 0
+                              ? `Âm ${formatSessionCount(
+                                  Math.abs(sum.packageRemainingSessions)
+                                )}b`
+                              : `Còn ${formatSessionCount(
+                                  sum.packageRemainingSessions
+                                )}b`}
                           </div>
+                        ) : (
+                          (sum?.excusedCount || 0) + (sum?.unexcusedCount || 0) > 0 && (
+                            <div className="text-[11px] text-slate-400">
+                              Nghỉ {(sum?.excusedCount || 0) + (sum?.unexcusedCount || 0)}
+                            </div>
+                          )
                         )}
                       </td>
 
@@ -783,28 +878,38 @@ export const AttendanceTab: React.FC<{
 
                       {/* Cột Số tiền Cần thu */}
                       <td className="py-3 px-3 text-right">
-                        {isPaidDone ? (
+                        {sum && sum.remainingDue > 0 ? (
+                          <div>
+                            <div className="font-extrabold text-rose-600 text-sm sm:text-base">
+                              {formatVND(sum.remainingDue)}
+                            </div>
+                            {sum.isPackageMode && sum.packagesToRenew > 0 && (
+                              <div className="text-[10px] font-bold text-rose-600">
+                                Gói mới +{sum.packagesToRenew * sum.packageSize}b
+                              </div>
+                            )}
+                          </div>
+                        ) : sum?.isPackageMode ? (
+                          sum.packageLowWarning ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-100 text-amber-900 text-[11px] font-extrabold">
+                              ⚠️ Sắp hết gói
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
+                              Trong gói ({formatSessionCount(sum.packageRemainingSessions)}b)
+                            </span>
+                          )
+                        ) : isPaidDone ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
                             <Check className="w-3.5 h-3.5" />
                             Đã đóng đủ
                           </span>
-                        ) : (sum?.remainingDue || 0) > 0 ? (
-                          <div>
-                            <div className="font-extrabold text-rose-600 text-sm sm:text-base">
-                              {formatVND(sum?.remainingDue || 0)}
-                            </div>
-                            {(sum?.totalPaid || 0) > 0 && (
-                              <div className="text-[11px] text-emerald-700">
-                                Đã đóng: {formatCompactVND(sum?.totalPaid || 0)}
-                              </div>
-                            )}
-                          </div>
                         ) : (
                           <span className="text-xs text-slate-400">0đ</span>
                         )}
                       </td>
 
-                      {/* Cột Nút Bấm Nhanh: Phiếu QR & 1 Chạm Đã Thu */}
+                      {/* Cột Nút Bấm Nhanh: Phiếu QR & 1 Chạm Đã Thu / Gia hạn gói */}
                       <td className="py-3 px-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           <button
@@ -816,24 +921,54 @@ export const AttendanceTab: React.FC<{
                             Phiếu QR
                           </button>
 
-                          {sum && sum.remainingDue > 0 && (
+                          {sum && sum.remainingDue > 0 ? (
                             <button
                               type="button"
                               onClick={() => {
                                 quickSettleStudentMonth(sum, 'transfer');
                                 showFeedback(
-                                  `✅ Đã ghi nhận thu đủ ${formatVND(
-                                    sum.remainingDue
-                                  )} của ${stu.fullName}!`
+                                  sum.isPackageMode && sum.packagesToRenew > 0
+                                    ? `✅ Đã thu gói mới (+${
+                                        sum.packagesToRenew * sum.packageSize
+                                      } buổi) của ${stu.fullName}!`
+                                    : `✅ Đã ghi nhận thu đủ ${formatVND(
+                                        sum.remainingDue
+                                      )} của ${stu.fullName}!`
                                 );
                               }}
                               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
                               title="Bấm 1 chạm khi phụ huynh đã chuyển khoản đủ"
                             >
                               <Check className="w-3.5 h-3.5" />
-                              Đã thu
+                              {sum.isPackageMode ? `+${sum.packageSize}b` : 'Đã thu'}
                             </button>
-                          )}
+                          ) : sum?.isPackageMode && sum.packageLowWarning ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                purchaseCoursePackage({
+                                  studentId: stu.id,
+                                  classId: activeClass.id,
+                                  month: selectedMonth,
+                                  sessions: sum.packageSize,
+                                  amount: sum.packageFee,
+                                  packageBaseAmount: sum.packageFee,
+                                  method: 'transfer',
+                                  note: `Gia hạn gói mới (+${sum.packageSize} buổi)`,
+                                });
+                                showFeedback(
+                                  `✅ Đã gia hạn +${sum.packageSize} buổi (${formatVND(
+                                    sum.packageFee
+                                  )}) cho ${stu.fullName}!`
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition"
+                              title="Phụ huynh đóng trước gói tiếp theo"
+                            >
+                              <PackagePlus className="w-3.5 h-3.5" />
+                              +{sum.packageSize}b
+                            </button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -845,7 +980,6 @@ export const AttendanceTab: React.FC<{
         </div>
       )}
 
-      {/* Modal Xem Phiếu Học Phí & Mã QR Gửi Zalo */}
       {activeInvoice && (
         <InvoiceModal
           invoice={activeInvoice}
@@ -853,17 +987,33 @@ export const AttendanceTab: React.FC<{
           onClose={() => setInvoiceStudentId(null)}
           onOpenBankSettings={onOpenBankSettings}
           onQuickMarkPaid={() => {
-            quickSettleStudentMonth(activeInvoice, 'transfer');
-            showFeedback(
-              `✅ Đã ghi nhận thu đủ ${formatVND(activeInvoice.remainingDue)} của ${
-                activeInvoice.student.fullName
-              }!`
-            );
+            if (
+              activeInvoice.isPackageMode &&
+              activeInvoice.remainingDue === 0
+            ) {
+              purchaseCoursePackage({
+                studentId: activeInvoice.student.id,
+                classId: activeInvoice.classGroup.id,
+                month: selectedMonth,
+                sessions: activeInvoice.packageSize,
+                amount: activeInvoice.packageFee,
+                packageBaseAmount: activeInvoice.packageFee,
+                method: 'transfer',
+                note: `Gia hạn gói khóa học (+${activeInvoice.packageSize} buổi)`,
+              });
+              showFeedback(
+                `✅ Đã gia hạn +${activeInvoice.packageSize} buổi cho ${activeInvoice.student.fullName}!`
+              );
+            } else {
+              quickSettleStudentMonth(activeInvoice, 'transfer');
+              showFeedback(
+                `✅ Đã ghi nhận thu đủ của ${activeInvoice.student.fullName}!`
+              );
+            }
           }}
         />
       )}
 
-      {/* Modal Cộng Tiền Sách / Giảm Học Phí */}
       {activeAdjustSummary && (
         <AdjustmentModal
           summary={activeAdjustSummary}

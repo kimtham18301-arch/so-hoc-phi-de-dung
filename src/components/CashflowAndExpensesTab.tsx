@@ -380,6 +380,7 @@ export const CashflowAndExpensesTab: React.FC = () => {
                       <div className="text-xs text-slate-500">
                         {formatShortDate(pay.date)} •{' '}
                         {pay.method === 'transfer' ? 'Chuyển khoản' : 'Tiền mặt'}
+                        {pay.packageSessions ? ` • Gói +${pay.packageSessions} buổi` : ''}
                       </div>
                     </div>
                     <span className="text-sm font-extrabold text-emerald-700 shrink-0">

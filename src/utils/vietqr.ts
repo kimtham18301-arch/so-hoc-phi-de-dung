@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { TeacherProfile } from '../types';
-import { removeVietnameseTones } from './format';
+import { buildTransferDescription } from './format';
 
 export const BANK_BINS: Record<string, string> = {
   MB: '970422',
@@ -44,17 +44,20 @@ export function buildVietQRPayload(
   profile: TeacherProfile,
   amount: number,
   studentName: string,
-  monthStr: string
+  monthStr: string,
+  packageSessions?: number
 ): string {
   const bin = BANK_BINS[profile.bankCode];
   const cleanAccount = profile.bankAccountNo.replace(/\s+/g, '');
   if (!bin || !cleanAccount) return '';
 
   const safeAmount = Math.max(0, Math.round(amount));
-  const [, m] = monthStr.split('-');
-  const rawInfo = `${profile.transferPrefix || 'HP'} T${Number(m)} ${removeVietnameseTones(
-    studentName
-  )}`
+  const rawInfo = buildTransferDescription(
+    profile,
+    studentName,
+    monthStr,
+    packageSessions
+  )
     .replace(/[^a-zA-Z0-9 ]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -89,9 +92,16 @@ export async function generateVietQRDataUrl(
   profile: TeacherProfile,
   amount: number,
   studentName: string,
-  monthStr: string
+  monthStr: string,
+  packageSessions?: number
 ): Promise<string> {
-  const payload = buildVietQRPayload(profile, amount, studentName, monthStr);
+  const payload = buildVietQRPayload(
+    profile,
+    amount,
+    studentName,
+    monthStr,
+    packageSessions
+  );
   if (!payload) return '';
   return QRCode.toDataURL(payload, {
     width: 320,

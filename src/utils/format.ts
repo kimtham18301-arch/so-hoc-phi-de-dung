@@ -56,6 +56,30 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   other: 'Chi phí khác',
 };
 
+export const PRESET_PACKAGE_SESSIONS = [8, 10, 12, 16, 20, 24];
+
+export function formatSessionCount(n: number): string {
+  const rounded = Math.round(n * 100) / 100;
+  if (Number.isInteger(rounded)) return String(rounded);
+  return String(rounded).replace('.', ',');
+}
+
+export function getSessionUnits(
+  status: AttendanceStatus,
+  chargeUnexcusedAbsence: boolean
+): number {
+  switch (status) {
+    case 'full':
+      return 1;
+    case 'half':
+      return 0.5;
+    case 'excused':
+      return 0;
+    case 'unexcused':
+      return chargeUnexcusedAbsence ? 1 : 0;
+  }
+}
+
 export function formatVND(amount: number): string {
   const rounded = Math.round(amount);
   const absFormatted = new Intl.NumberFormat('vi-VN').format(Math.abs(rounded));
@@ -132,13 +156,28 @@ export function removeVietnameseTones(str: string): string {
 }
 
 export function getEffectiveStudentFees(student: Student, classGroup: ClassGroup) {
+  const fullFee = student.customFullFee ?? classGroup.fullSessionFee;
+  const halfFee = student.customHalfFee ?? classGroup.halfSessionFee;
+  const fixedMonthlyFee =
+    student.customFixedMonthlyFee ??
+    classGroup.fixedMonthlyFee ??
+    classGroup.fullSessionFee * 8;
+  const packageSize = Math.max(
+    1,
+    student.packageSessions ?? classGroup.defaultPackageSessions ?? 10
+  );
+  const packageFee =
+    student.customPackageFee ??
+    (student.customFullFee !== undefined
+      ? packageSize * fullFee
+      : classGroup.defaultPackageFee ?? packageSize * fullFee);
+
   return {
-    fullFee: student.customFullFee ?? classGroup.fullSessionFee,
-    halfFee: student.customHalfFee ?? classGroup.halfSessionFee,
-    fixedMonthlyFee:
-      student.customFixedMonthlyFee ??
-      classGroup.fixedMonthlyFee ??
-      classGroup.fullSessionFee * 8,
+    fullFee,
+    halfFee,
+    fixedMonthlyFee,
+    packageSize,
+    packageFee,
   };
 }
 
@@ -147,7 +186,10 @@ export function calculateSessionFee(
   student: Student,
   classGroup: ClassGroup
 ): number {
-  if (student.billingMode === 'fixed_monthly') {
+  if (
+    student.billingMode === 'fixed_monthly' ||
+    student.billingMode === 'package'
+  ) {
     return 0;
   }
   const { fullFee, halfFee } = getEffectiveStudentFees(student, classGroup);
@@ -166,12 +208,16 @@ export function calculateSessionFee(
 export function buildTransferDescription(
   profile: TeacherProfile,
   studentName: string,
-  monthStr: string
+  monthStr: string,
+  packageSessions?: number
 ): string {
+  const prefix = profile.transferPrefix || 'HP';
+  const cleanName = removeVietnameseTones(studentName);
+  if (packageSessions && packageSessions > 0) {
+    return `${prefix} GOI ${packageSessions}B ${cleanName}`.slice(0, 48);
+  }
   const [, m] = monthStr.split('-');
-  return `${profile.transferPrefix || 'HP'} T${Number(m)} ${removeVietnameseTones(
-    studentName
-  )}`.slice(0, 48);
+  return `${prefix} T${Number(m)} ${cleanName}`.slice(0, 48);
 }
 
 function computeSingleMonthBaseCharge(
@@ -184,7 +230,6 @@ function computeSingleMonthBaseCharge(
   let sessionTuition = 0;
 
   if (student.billingMode === 'fixed_monthly') {
-    // Chỉ tính phí trọn gói tháng khi học sinh có ít nhất 1 buổi phát sinh trong tháng
     const hasActiveSession = monthRecords.some(
       (r) => r.status === 'full' || r.status === 'half' || r.status === 'unexcused'
     );
@@ -216,7 +261,157 @@ export function computeMonthlyStudentSummaries(
     const classGroup = classMap.get(student.classId);
     if (!classGroup) continue;
 
-    // 1. Tính nợ cũ / tiền dư luỹ kế từ tất cả các tháng trước `month`
+    const records = db.attendance
+      .filter((a) => a.studentId === student.id && a.date.startsWith(month))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const payments = db.payments
+      .filter((p) => p.studentId === student.id && p.month === month)
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const adjRecord = adjustments.find(
+      (x) => x.studentId === student.id && x.month === month
+    );
+    const adjustmentAmount = adjRecord?.amount || 0;
+    const adjustmentNote = adjRecord?.note;
+
+    let fullCount = 0;
+    let halfCount = 0;
+    let excusedCount = 0;
+    let unexcusedCount = 0;
+
+    for (const r of records) {
+      if (r.status === 'full') fullCount++;
+      else if (r.status === 'half') halfCount++;
+      else if (r.status === 'excused') excusedCount++;
+      else if (r.status === 'unexcused') unexcusedCount++;
+    }
+
+    const totalSessions =
+      fullCount +
+      halfCount * 0.5 +
+      (classGroup.chargeUnexcusedAbsence ? unexcusedCount : 0);
+    const { fullFee, packageSize, packageFee } = getEffectiveStudentFees(
+      student,
+      classGroup
+    );
+
+    // =========================================================================
+    // CHẾ ĐỘ 1: THU HỌC PHÍ THEO GÓI SỐ BUỔI / KHÓA HỌC (ĐÓNG TRƯỚC N BUỔI, TRỪ DẦN)
+    // =========================================================================
+    if (student.billingMode === 'package') {
+      let purchasedSessions = student.initialPrepaidSessions || 0;
+      for (const p of db.payments) {
+        if (p.studentId === student.id && p.month <= month && (p.packageSessions || 0) > 0) {
+          purchasedSessions += p.packageSessions || 0;
+        }
+      }
+
+      let usedSessionsTotal = 0;
+      for (const a of db.attendance) {
+        if (a.studentId === student.id && a.date.slice(0, 7) <= month) {
+          usedSessionsTotal += getSessionUnits(
+            a.status,
+            classGroup.chargeUnexcusedAbsence
+          );
+        }
+      }
+
+      const packagePurchasedSessions = Math.round(purchasedSessions * 100) / 100;
+      const packageUsedSessionsTotal = Math.round(usedSessionsTotal * 100) / 100;
+      const packageRemainingSessions =
+        Math.round((packagePurchasedSessions - packageUsedSessionsTotal) * 100) / 100;
+
+      const packageLowWarning =
+        packageRemainingSessions > 0 && packageRemainingSessions <= 2;
+      const packageExhausted = packageRemainingSessions <= 0;
+      const packagesToRenew = packageExhausted
+        ? Math.max(1, Math.ceil(Math.abs(packageRemainingSessions) / packageSize))
+        : 0;
+      const packageTuitionDue = packagesToRenew * packageFee;
+
+      // Phụ thu sách / giảm trừ ngoài gói ở các tháng trước
+      let priorAdj = 0;
+      for (const adj of adjustments) {
+        if (adj.studentId === student.id && adj.month < month) {
+          priorAdj += adj.amount;
+        }
+      }
+      let priorExtraPaid = 0;
+      for (const p of db.payments) {
+        if (p.studentId === student.id && p.month < month) {
+          const extra =
+            (p.packageSessions || 0) > 0
+              ? p.amount - (p.packageBaseAmount ?? p.amount)
+              : p.amount;
+          priorExtraPaid += extra;
+        }
+      }
+      const carryOverDebt = priorAdj - priorExtraPaid;
+
+      // Trong tháng hiện tại
+      let packageBasePaidThisMonth = 0;
+      let paidDailyAmount = 0;
+      let paidSettlementAmount = 0;
+      for (const p of payments) {
+        if ((p.packageSessions || 0) > 0) {
+          packageBasePaidThisMonth += p.packageBaseAmount ?? p.amount;
+        }
+        if (p.type === 'daily_single') {
+          paidDailyAmount += p.amount;
+        } else {
+          paidSettlementAmount += p.amount;
+        }
+      }
+
+      const sessionTuition = packageBasePaidThisMonth + packageTuitionDue;
+      const monthBilledOnly = Math.max(0, sessionTuition + adjustmentAmount);
+      const totalBilled = Math.max(
+        0,
+        sessionTuition + adjustmentAmount + carryOverDebt
+      );
+      const totalPaid = paidDailyAmount + paidSettlementAmount;
+      const remainingDue = Math.max(0, totalBilled - totalPaid);
+
+      summaries.push({
+        student,
+        classGroup,
+        month,
+        fullCount,
+        halfCount,
+        excusedCount,
+        unexcusedCount,
+        totalSessions,
+        unitFullFee: fullFee,
+        sessionTuition,
+        carryOverDebt,
+        adjustmentAmount,
+        adjustmentNote,
+        monthBilledOnly,
+        totalBilled,
+        paidDailyAmount,
+        paidSettlementAmount,
+        totalPaid,
+        remainingDue,
+        records,
+        payments,
+        isPackageMode: true,
+        packageSize,
+        packageFee,
+        packagePurchasedSessions,
+        packageUsedSessionsTotal,
+        packageRemainingSessions,
+        packageLowWarning,
+        packageExhausted,
+        packagesToRenew,
+        packageTuitionDue,
+      });
+      continue;
+    }
+
+    // =========================================================================
+    // CHẾ ĐỘ 2: THEO BUỔI CUỐI THÁNG / TRỌN GÓI THÁNG / THU LẺ BUỔI
+    // =========================================================================
     const pastMonthsSet = new Set<string>();
     for (const a of db.attendance) {
       if (a.studentId === student.id && a.date.slice(0, 7) < month) {
@@ -257,35 +452,6 @@ export function computeMonthlyStudentSummaries(
     }
     const carryOverDebt = priorCharges - priorPayments;
 
-    // 2. Dữ liệu trong tháng đang xem
-    const records = db.attendance
-      .filter((a) => a.studentId === student.id && a.date.startsWith(month))
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    const payments = db.payments
-      .filter((p) => p.studentId === student.id && p.month === month)
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    const adjRecord = adjustments.find(
-      (x) => x.studentId === student.id && x.month === month
-    );
-    const adjustmentAmount = adjRecord?.amount || 0;
-    const adjustmentNote = adjRecord?.note;
-
-    let fullCount = 0;
-    let halfCount = 0;
-    let excusedCount = 0;
-    let unexcusedCount = 0;
-
-    for (const r of records) {
-      if (r.status === 'full') fullCount++;
-      else if (r.status === 'half') halfCount++;
-      else if (r.status === 'excused') excusedCount++;
-      else if (r.status === 'unexcused') unexcusedCount++;
-    }
-
-    const totalSessions = fullCount + halfCount * 0.5;
-    const { fullFee } = getEffectiveStudentFees(student, classGroup);
     const { sessionTuition, monthBilledOnly } = computeSingleMonthBaseCharge(
       student,
       classGroup,
@@ -330,6 +496,16 @@ export function computeMonthlyStudentSummaries(
       remainingDue,
       records,
       payments,
+      isPackageMode: false,
+      packageSize,
+      packageFee,
+      packagePurchasedSessions: 0,
+      packageUsedSessionsTotal: 0,
+      packageRemainingSessions: 0,
+      packageLowWarning: false,
+      packageExhausted: false,
+      packagesToRenew: 0,
+      packageTuitionDue: 0,
     });
   }
 
@@ -350,10 +526,6 @@ export function getDatesOfClassInMonth(month: string, weekdays: number[]): strin
   return result;
 }
 
-/**
- * Lấy danh sách các cột ngày hiển thị trên Bảng Điểm Danh Tháng của 1 lớp:
- * Chỉ gồm các ngày có lịch học cố định trong tháng + các ngày học bù thực tế đã chấm điểm danh.
- */
 export function getClassSessionDatesForSheet(
   month: string,
   classGroup: ClassGroup,
